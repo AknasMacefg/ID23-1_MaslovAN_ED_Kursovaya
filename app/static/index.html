@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0d1b2a">
+    <title>LogiData — доступ к данным</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/styles.css">
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="topbar">
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">L</span>
+          <span>Logi<span>Data</span></span>
+        </a>
+        <div class="service-status"><span class="status-dot"></span> Система работает</div>
+      </header>
+
+      <main>
+        <section id="auth-view" class="auth-layout">
+          <div class="intro">
+            <p class="eyebrow">Платформа логистических данных</p>
+            <h1>Данные,<br><em>когда они нужны.</em></h1>
+            <p class="intro-text">Единая защищённая среда для доступа к данным логистической компании и контроля заявок.</p>
+            <div class="feature-list">
+              <div class="feature"><span class="feature-icon">↗</span><span><b>Быстрый доступ</b><small>Получайте данные без лишних шагов</small></span></div>
+              <div class="feature"><span class="feature-icon">✓</span><span><b>Контролируемый доступ</b><small>Каждая заявка проходит проверку</small></span></div>
+              <div class="feature"><span class="feature-icon">◈</span><span><b>Единый источник</b><small>Актуальная информация в одном месте</small></span></div>
+            </div>
+          </div>
+
+          <div class="auth-card">
+            <div class="tabs" role="tablist">
+              <button class="tab active" id="login-tab" type="button" role="tab" aria-selected="true">Вход</button>
+              <button class="tab" id="register-tab" type="button" role="tab" aria-selected="false">Регистрация</button>
+            </div>
+            <div class="card-heading">
+              <h2 id="form-title">С возвращением</h2>
+              <p id="form-description">Войдите, чтобы продолжить работу с платформой.</p>
+            </div>
+            <div id="auth-message" class="message" role="alert" hidden></div>
+
+            <form id="auth-form">
+              <label for="email">Рабочий email</label>
+              <input id="email" name="email" type="email" placeholder="name@company.ru" autocomplete="email" required>
+              <label for="password">Пароль</label>
+              <div class="password-field">
+                <input id="password" name="password" type="password" placeholder="Введите пароль" autocomplete="current-password" minlength="8" required>
+                <button id="toggle-password" class="password-toggle" type="button" aria-label="Показать пароль">Показать</button>
+              </div>
+              <button class="primary-button" type="submit"><span id="submit-label">Войти в систему</span><span class="button-arrow">→</span></button>
+            </form>
+            <p class="legal">Продолжая, вы соглашаетесь с правилами использования платформы.</p>
+          </div>
+        </section>
+
+        <section id="dashboard-view" class="dashboard" hidden>
+          <div class="dashboard-head">
+            <div>
+              <p class="eyebrow">Личный кабинет</p>
+              <h1>Добро пожаловать, <span id="user-name">пользователь</span></h1>
+              <p class="dashboard-subtitle">Здесь появятся ваши заявки и доступные данные.</p>
+            </div>
+            <button id="logout-button" class="secondary-button" type="button">Выйти <span>↗</span></button>
+          </div>
+          <div class="stats-grid">
+            <article class="stat-card"><span class="stat-label">Заявки на доступ</span><strong>0</strong><span class="stat-note">Пока нет активных заявок</span></article>
+            <article class="stat-card accent"><span class="stat-label">Доступные наборы</span><strong>0</strong><span class="stat-note">Данные появятся после одобрения</span></article>
+            <article class="stat-card"><span class="stat-label">Статус аккаунта</span><strong id="account-role">Пользователь</strong><span class="stat-note status-active">● Аккаунт активен</span></article>
+          </div>
+          <div class="empty-state">
+            <div class="empty-icon">◫</div>
+            <h2>Рабочее пространство готово</h2>
+            <p>Функционал заявок и каталогов данных будет доступен на следующем этапе.</p>
+          </div>
+        </section>
+      </main>
+      <footer><span>© 2026 LogiData</span><span>Защищённая платформа доступа к данным</span></footer>
+    </div>
+    <script src="/static/app.js"></script>
+  </body>
+</html>

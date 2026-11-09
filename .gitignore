@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local database/cache volumes and IDE files
+postgres_data/
+redis_data/
+.idea/
+.vscode/
