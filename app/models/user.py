@@ -10,6 +10,7 @@ from app.db.base import Base
 class UserRole(StrEnum):
     USER = "user"
     ADMIN = "admin"
+    DATA_OWNER = "data_owner"
 
 
 class User(Base):

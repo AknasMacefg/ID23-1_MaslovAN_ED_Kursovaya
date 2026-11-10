@@ -11,3 +11,7 @@ postgres_data/
 redis_data/
 .idea/
 .vscode/
+
+# Uploaded data files
+app/uploads/*
+!app/uploads/.gitkeep

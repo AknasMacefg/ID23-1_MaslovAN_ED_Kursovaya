@@ -9,6 +9,8 @@ from redis.asyncio import Redis
 from sqlalchemy import select, text
 
 from app.api.v1.auth import router as auth_router
+from app.api.v1.data import router as data_router
+from app.api.v1.profile import router as profile_router
 from app.core.config import get_settings
 from app.core.security import hash_password
 from app.db.base import Base
@@ -36,6 +38,24 @@ async def seed_admin() -> None:
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        await connection.execute(
+            text(
+                "ALTER TABLE data_sets ADD COLUMN IF NOT EXISTS "
+                "data_type VARCHAR(20) NOT NULL DEFAULT 'other'"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE data_sets ADD COLUMN IF NOT EXISTS "
+                "file_name VARCHAR(255)"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE data_sets ADD COLUMN IF NOT EXISTS "
+                "file_path VARCHAR(500)"
+            )
+        )
     await seed_admin()
     yield
     await engine.dispose()
@@ -47,6 +67,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(data_router, prefix="/api/v1")
+app.include_router(profile_router, prefix="/api/v1")
 
 static_dir = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
