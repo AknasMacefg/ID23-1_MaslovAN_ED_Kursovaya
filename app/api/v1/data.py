@@ -13,6 +13,7 @@ from app.db.session import get_db
 from app.models.data import AccessRequest, DataSet, RequestStatus
 from app.models.user import User, UserRole
 from app.schemas.data import AccessRequestCreate, AccessRequestResponse, DataSetResponse
+from app.services.audit import log_audit_event
 
 router = APIRouter(prefix="/data", tags=["Данные и заявки"])
 Db = Annotated[AsyncSession, Depends(get_db)]
@@ -64,7 +65,24 @@ async def has_access(data_set: DataSet, user: User, db: AsyncSession) -> bool:
             AccessRequest.access_until > datetime.now(timezone.utc),
         )
     )
-    return request is not None
+    if request is not None:
+        return True
+    expired = await db.scalar(
+        select(AccessRequest).where(
+            AccessRequest.data_id == data_set.id,
+            AccessRequest.user_id == user.id,
+            AccessRequest.status == RequestStatus.APPROVED,
+            AccessRequest.access_until <= datetime.now(timezone.utc),
+        )
+    )
+    if expired is not None:
+        await log_audit_event(
+            db, user, "access_expired", data_id=data_set.id,
+            data_name=data_set.name,
+            details=f"Access expired at {expired.access_until.isoformat()}",
+        )
+        await db.commit()
+    return False
 
 
 @router.get("", response_model=list[DataSetResponse])
@@ -105,6 +123,8 @@ async def create_data(
     db.add(data_set)
     await db.commit()
     await db.refresh(data_set)
+    await log_audit_event(db, user, "data_created", data_id=data_set.id, data_name=data_set.name)
+    await db.commit()
     return data_set
 
 
@@ -117,6 +137,8 @@ async def get_data(
     data_set = await get_data_set(data_id, db)
     if not await has_access(data_set, user, db):
         raise HTTPException(status_code=403, detail="Сначала получите доступ к данным")
+    await log_audit_event(db, user, "data_viewed", data_id=data_set.id, data_name=data_set.name)
+    await db.commit()
     return DataSetResponse.model_validate(data_set).model_copy(update={"has_access": True})
 
 
@@ -129,6 +151,8 @@ async def download_data(
     data_set = await get_data_set(data_id, db)
     if not await has_access(data_set, user, db):
         raise HTTPException(status_code=403, detail="Сначала получите доступ к данным")
+    await log_audit_event(db, user, "data_downloaded", data_id=data_set.id, data_name=data_set.name)
+    await db.commit()
     if data_set.file_path:
         file_path = Path(__file__).resolve().parents[2] / data_set.file_path
         if file_path.is_file():
@@ -167,6 +191,8 @@ async def update_data(
         data_set.file_name, data_set.file_path = await store_upload(file, data_type)
     await db.commit()
     await db.refresh(data_set)
+    await log_audit_event(db, user, "data_updated", data_id=data_set.id, data_name=data_set.name)
+    await db.commit()
     return data_set
 
 
@@ -181,6 +207,8 @@ async def delete_data(
         raise HTTPException(status_code=403, detail="Удалять можно только свои данные")
     await db.execute(delete(AccessRequest).where(AccessRequest.data_id == data_id))
     await db.delete(data_set)
+    await db.commit()
+    await log_audit_event(db, user, "data_deleted", data_id=data_id, data_name=data_set.name)
     await db.commit()
 
 
@@ -212,6 +240,8 @@ async def request_access(
     db.add(access_request)
     await db.commit()
     await db.refresh(access_request)
+    await log_audit_event(db, user, "access_requested", data_id=data_id, data_name=(await get_data_set(data_id, db)).name)
+    await db.commit()
     return access_request
 
 
@@ -274,6 +304,8 @@ async def approve_request(
     access_request.rejection_reason = None
     await db.commit()
     await db.refresh(access_request)
+    await log_audit_event(db, user, "access_granted", data_id=data_set.id, data_name=data_set.name)
+    await db.commit()
     return access_request
 
 
@@ -294,4 +326,6 @@ async def reject_request(
     access_request.rejection_reason = rejection_reason
     await db.commit()
     await db.refresh(access_request)
+    await log_audit_event(db, user, "access_rejected", data_id=data_set.id, data_name=data_set.name, details=rejection_reason)
+    await db.commit()
     return access_request

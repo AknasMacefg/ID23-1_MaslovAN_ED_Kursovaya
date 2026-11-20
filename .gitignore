@@ -15,3 +15,5 @@ redis_data/
 # Uploaded data files
 app/uploads/*
 !app/uploads/.gitkeep
+backups/*
+!backups/.gitkeep

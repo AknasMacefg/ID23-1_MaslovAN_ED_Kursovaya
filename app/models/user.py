@@ -11,6 +11,9 @@ class UserRole(StrEnum):
     USER = "user"
     ADMIN = "admin"
     DATA_OWNER = "data_owner"
+    AUDITOR = "auditor"
+    DATA_STEWARD = "data_steward"
+    STORAGE_ADMIN = "storage_admin"
 
 
 class User(Base):

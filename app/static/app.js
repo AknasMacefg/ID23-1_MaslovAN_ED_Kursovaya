@@ -50,7 +50,14 @@ function authHeaders() {
 }
 
 function roleName(role) {
-  return { admin: "Администратор", data_owner: "Владелец данных", user: "Пользователь" }[role] || role;
+  return {
+    admin: "Администратор",
+    data_owner: "Владелец данных",
+    auditor: "Аудитор",
+    data_steward: "Специалист по управлению данными",
+    storage_admin: "Администратор хранилища",
+    user: "Пользователь",
+  }[role] || role;
 }
 
 function showDashboard(user) {
@@ -64,6 +71,9 @@ function showDashboard(user) {
     element.hidden = element.dataset.panel === "users-panel" ? user.role !== "admin" : !privileged;
   });
   document.querySelector("#users-panel").hidden = user.role !== "admin";
+  document.querySelector('[data-panel="audit-panel"]').hidden = !["admin", "auditor"].includes(user.role);
+  document.querySelector('[data-panel="steward-panel"]').hidden = !["admin", "data_steward"].includes(user.role);
+  document.querySelector('[data-panel="storage-panel"]').hidden = !["admin", "storage_admin"].includes(user.role);
   if (user.role === "admin") document.querySelector('[data-panel="users-panel"]').hidden = false;
   loadDashboard();
 }
@@ -81,6 +91,9 @@ async function loadDashboard() {
   renderRequests(myRequestRows);
   if (currentUser.role === "admin" || currentUser.role === "data_owner") await renderOwnerRequests();
   if (currentUser.role === "admin") await renderUsers();
+  if (["admin", "auditor"].includes(currentUser.role)) await renderAudit();
+  if (["admin", "data_steward"].includes(currentUser.role)) await renderSteward();
+  if (["admin", "storage_admin"].includes(currentUser.role)) await renderStorage();
 }
 
 function renderData(data) {
@@ -89,12 +102,12 @@ function renderData(data) {
     <article class="data-card" data-type="${item.data_type}">
       <div><h3>${escapeHtml(item.name)}</h3><p><span class="data-type">${escapeHtml(item.data_type)}</span> · ${item.has_access ? escapeHtml(item.description || "Описание отсутствует") : "Подайте заявку, чтобы получить доступ к содержимому."}</p></div>
       <div class="card-actions">${item.has_access
-        ? `<button class="secondary-button view-data" data-id="${item.id}">Открыть</button><button class="secondary-button download-data" data-id="${item.id}">Скачать</button>`
+        ? `<button class="secondary-button view-data" data-id="${item.id}">Открыть</button><button class="secondary-button download-data" data-id="${item.id}" data-file-name="${escapeHtml(item.file_name || "")}">Скачать</button>`
         : `<button class="secondary-button request-access" data-id="${item.id}">Запросить доступ</button>`}${(currentUser.role === "admin" || item.owner_id === currentUser.id) ? `<button class="secondary-button edit-data" data-id="${item.id}">Изменить</button><button class="secondary-button delete-data" data-id="${item.id}">Удалить</button>` : ""}</div>
     </article>`).join("") : '<p class="panel-note">Данных пока нет.</p>';
   list.querySelectorAll(".request-access").forEach((button) => button.addEventListener("click", () => openRequestForm(button.dataset.id)));
   list.querySelectorAll(".view-data").forEach((button) => button.addEventListener("click", () => viewData(button.dataset.id)));
-  list.querySelectorAll(".download-data").forEach((button) => button.addEventListener("click", () => downloadData(button.dataset.id)));
+  list.querySelectorAll(".download-data").forEach((button) => button.addEventListener("click", () => downloadData(button.dataset.id, button.dataset.fileName)));
   list.querySelectorAll(".edit-data").forEach((button) => button.addEventListener("click", () => editData(button.dataset.id, data)));
   list.querySelectorAll(".delete-data").forEach((button) => button.addEventListener("click", async () => {
     if (confirm("Удалить этот набор данных?")) { await request(`/api/v1/data/${button.dataset.id}`, { method: "DELETE", headers: authHeaders() }); loadDashboard(); }
@@ -136,17 +149,30 @@ function openRequestForm(dataId) {
 async function viewData(dataId) {
   try {
     const data = await request(`/api/v1/data/${dataId}`, { headers: authHeaders() });
-    alert(`${data.name}\n\n${data.content || "Содержимое отсутствует"}`);
+    document.querySelector("#data-view-title").textContent = data.name;
+    document.querySelector("#data-view-meta").textContent = `Тип: ${data.data_type || "other"}${data.file_name ? ` · Файл: ${data.file_name}` : ""}`;
+    document.querySelector("#data-view-content").textContent = data.content || "Файл доступен для просмотра в формате исходного типа.";
+    document.querySelector("#data-view-download").dataset.id = dataId;
+    document.querySelector("#data-view-download").dataset.fileName = data.file_name || "";
+    document.querySelector("#data-view-panel").hidden = false;
+    if (data.file_name && ["csv", "json", "text", "other"].includes(data.data_type)) {
+      const fileResponse = await fetch(`/api/v1/data/${dataId}/download`, { headers: authHeaders() });
+      if (fileResponse.ok) {
+        document.querySelector("#data-view-content").textContent = await fileResponse.text();
+      }
+    }
   } catch (error) { alert(error.message); }
 }
 
-async function downloadData(dataId) {
+async function downloadData(dataId, fileName = "") {
   const response = await fetch(`/api/v1/data/${dataId}/download`, { headers: authHeaders() });
   if (!response.ok) { alert("Не удалось скачать данные"); return; }
   const blob = await response.blob();
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = `data-${dataId}.txt`;
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const serverName = disposition.match(/filename="([^"]+)"/)?.[1];
+  link.download = serverName || fileName || `data-${dataId}.txt`;
   link.click();
   URL.revokeObjectURL(link.href);
 }
@@ -163,7 +189,7 @@ async function renderOwnerRequests() {
 async function renderUsers() {
   userRows = await request("/api/v1/users", { headers: authHeaders() });
   document.querySelector("#users-list").innerHTML = userRows.map((user) =>
-    `<article class="data-card" data-status="${user.is_active ? "active" : "blocked"}" data-role="${user.role}"><div><h3>${escapeHtml(user.email)}</h3><p>${user.is_active ? "Активен" : "Заблокирован"} · ${roleName(user.role)}</p></div><div class="card-actions"><select class="role-select" data-id="${user.id}"><option value="user" ${user.role === "user" ? "selected" : ""}>Пользователь</option><option value="data_owner" ${user.role === "data_owner" ? "selected" : ""}>Владелец данных</option><option value="admin" ${user.role === "admin" ? "selected" : ""}>Администратор</option></select><button class="secondary-button status-button" data-id="${user.id}" data-active="${user.is_active}">${user.is_active ? "Заблокировать" : "Разблокировать"}</button></div></article>`
+    `<article class="data-card" data-status="${user.is_active ? "active" : "blocked"}" data-role="${user.role}"><div><h3>${escapeHtml(user.email)}</h3><p>${user.is_active ? "Активен" : "Заблокирован"} · ${roleName(user.role)}</p></div><div class="card-actions"><select class="role-select" data-id="${user.id}"><option value="user" ${user.role === "user" ? "selected" : ""}>Пользователь</option><option value="data_owner" ${user.role === "data_owner" ? "selected" : ""}>Владелец данных</option><option value="auditor" ${user.role === "auditor" ? "selected" : ""}>Аудитор</option><option value="data_steward" ${user.role === "data_steward" ? "selected" : ""}>Специалист по управлению данными</option><option value="storage_admin" ${user.role === "storage_admin" ? "selected" : ""}>Администратор хранилища</option><option value="admin" ${user.role === "admin" ? "selected" : ""}>Администратор</option></select><button class="secondary-button status-button" data-id="${user.id}" data-active="${user.is_active}">${user.is_active ? "Заблокировать" : "Разблокировать"}</button></div></article>`
   ).join("");
   document.querySelectorAll(".role-select").forEach((select) => select.addEventListener("change", async () => {
     await request(`/api/v1/users/${select.dataset.id}/role`, { method: "PATCH", headers: authHeaders(), body: JSON.stringify({ role: select.value }) });
@@ -178,6 +204,129 @@ async function renderUsers() {
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]);
+}
+
+async function renderAudit() {
+  const events = await request("/api/v1/audit", { headers: authHeaders() });
+  document.querySelector("#audit-list").innerHTML = events.length ? events.map((event) =>
+    `<article class="data-card" data-action="${event.action}"><div><h3>${escapeHtml(event.action)}</h3><p>${escapeHtml(event.actor_email)} · ${escapeHtml(event.data_name || "Системное действие")}<br>${escapeHtml(event.details)}</p></div><time>${new Date(event.created_at).toLocaleString("ru-RU")}</time></article>`
+  ).join("") : '<p class="panel-note">Событий пока нет.</p>';
+  const ecology = await request("/api/v1/audit/ecology", { headers: authHeaders() });
+  document.querySelector("#ecology-storage").textContent = `${(ecology.upload_bytes / 1024 / 1024).toFixed(2)} МБ`;
+  document.querySelector("#ecology-details").textContent = `Резервные копии: ${(ecology.backup_bytes / 1024 / 1024).toFixed(2)} МБ · Расчётная стоимость: ${ecology.estimated_monthly_cost_rub} руб./мес · Энергия: ${ecology.estimated_monthly_energy_kwh} кВт·ч`;
+}
+
+async function renderSteward() {
+  const data = await request("/api/v1/data", { headers: authHeaders() });
+  document.querySelector("#steward-list").innerHTML = data.length ? data.map((item) =>
+    `<article class="data-card" data-classification="${item.classification || "internal"}"><div><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.classification || "internal")} · Хранение: ${item.retention_days || "не задано"} дн. · Архив: ${item.archive_after_days || "не задано"} дн.</p></div><div class="card-actions"><button class="secondary-button retention-button" data-id="${item.id}">Правила хранения</button><button class="secondary-button quality-button" data-id="${item.id}">Проверка качества</button><button class="secondary-button archive-button" data-id="${item.id}">В архив</button></div></article>`
+  ).join("") : '<p class="panel-note">Наборов данных нет.</p>';
+  document.querySelectorAll(".retention-button").forEach((button) => button.addEventListener("click", () => openRetention(button.dataset.id, data)));
+  document.querySelectorAll(".quality-button").forEach((button) => button.addEventListener("click", async () => {
+    const result = prompt("Результат проверки качества:");
+    if (!result) return;
+    const duplicate = confirm("Подтвердить выявленный дубль?");
+    await request(`/api/v1/data/${button.dataset.id}/quality-check`, { method: "POST", headers: authHeaders(), body: JSON.stringify({ duplicate_confirmed: duplicate, result }) });
+    await renderSteward();
+  }));
+  document.querySelectorAll(".archive-button").forEach((button) => button.addEventListener("click", async () => {
+    await request(`/api/v1/data/${button.dataset.id}/archive`, { method: "POST", headers: authHeaders() });
+    await renderSteward();
+  }));
+}
+
+function openRetention(dataId, data) {
+  const item = data.find((entry) => String(entry.id) === String(dataId));
+  document.querySelector("#retention-data-id").value = dataId;
+  document.querySelector("#retention-classification").value = item.classification || "internal";
+  document.querySelector("#retention-days").value = item.retention_days || 365;
+  document.querySelector("#archive-days").value = item.archive_after_days || 180;
+  document.querySelector("#retention-panel").hidden = false;
+}
+
+async function renderStorage() {
+  const backups = await request("/api/v1/backups", { headers: authHeaders() });
+  document.querySelector("#backup-list").innerHTML = backups.length ? backups.map((backup) =>
+    `<article class="data-card"><div><h3>${escapeHtml(backup.file_name)}</h3><p>${backup.backup_type} · ${backup.status} · ${(backup.size_bytes / 1024).toFixed(1)} КБ<br><small>${escapeHtml(backup.checksum)}</small></p></div><div class="card-actions"><button class="secondary-button verify-backup" data-id="${backup.id}">Проверить целостность</button><button class="secondary-button restore-backup" data-id="${backup.id}">Восстановить</button></div></article>`
+  ).join("") : '<p class="panel-note">Резервных копий пока нет.</p>';
+  document.querySelectorAll(".verify-backup").forEach((button) => button.addEventListener("click", async () => {
+    try { await request(`/api/v1/backups/${button.dataset.id}/verify`, { method: "POST", headers: authHeaders() }); await renderStorage(); } catch (error) { alert(error.message); }
+  }));
+  document.querySelectorAll(".restore-backup").forEach((button) => button.addEventListener("click", async () => {
+    if (!confirm("Восстановить данные из выбранной копии?")) return;
+    try { await request(`/api/v1/backups/${button.dataset.id}/restore`, { method: "POST", headers: authHeaders() }); await renderStorage(); } catch (error) { alert(error.message); }
+  }));
+  const ecology = await request("/api/v1/audit/ecology", { headers: authHeaders() });
+  document.querySelector("#storage-summary").innerHTML = `<article class="stat-card"><span class="stat-label">Файлы</span><strong>${(ecology.upload_bytes / 1024 / 1024).toFixed(2)} МБ</strong></article><article class="stat-card"><span class="stat-label">Копии</span><strong>${(ecology.backup_bytes / 1024 / 1024).toFixed(2)} МБ</strong></article><article class="stat-card"><span class="stat-label">Расчёт стоимости</span><strong>${ecology.estimated_monthly_cost_rub} ₽</strong></article>`;
+  const data = await request("/api/v1/data", { headers: authHeaders() });
+  document.querySelector("#storage-delete-list").innerHTML = data.length ? data.map((item) =>
+    `<article class="data-card"><div><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.classification || "internal")} · ${item.is_archived ? "Архивировано" : "Не архивировано"}</p></div><button class="secondary-button confirmed-delete" data-id="${item.id}">Подтвердить безопасное удаление</button></article>`
+  ).join("") : '<p class="panel-note">Наборов данных нет.</p>';
+  document.querySelectorAll(".confirmed-delete").forEach((button) => button.addEventListener("click", async () => {
+    if (!confirm("Подтвердить безопасное удаление без возможности восстановления?")) return;
+    try { await request(`/api/v1/data/${button.dataset.id}/delete-confirm`, { method: "POST", headers: authHeaders() }); await renderStorage(); await loadDashboard(); } catch (error) { alert(error.message); }
+  }));
+}
+
+document.querySelector("#data-view-download").addEventListener("click", () => downloadData(
+  document.querySelector("#data-view-download").dataset.id,
+  document.querySelector("#data-view-download").dataset.fileName,
+));
+document.querySelector("#audit-export-button").addEventListener("click", async () => {
+  const response = await fetch("/api/v1/audit/export", { headers: authHeaders() });
+  if (!response.ok) { alert("Не удалось выгрузить журнал"); return; }
+  const blob = await response.blob();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "audit-report.csv";
+  link.click();
+  URL.revokeObjectURL(link.href);
+});
+document.querySelector("#ecology-export-button").addEventListener("click", async () => {
+  const response = await fetch("/api/v1/audit/ecology/export", { headers: authHeaders() });
+  if (!response.ok) { alert("Не удалось выгрузить отчёт"); return; }
+  const blob = await response.blob();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "ecology-report.csv";
+  link.click();
+  URL.revokeObjectURL(link.href);
+});
+document.querySelector("#retention-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const dataId = document.querySelector("#retention-data-id").value;
+  try {
+    await request(`/api/v1/data/${dataId}/retention`, {
+      method: "PATCH",
+      headers: authHeaders(),
+      body: JSON.stringify({
+        classification: document.querySelector("#retention-classification").value,
+        retention_days: Number(document.querySelector("#retention-days").value),
+        archive_after_days: Number(document.querySelector("#archive-days").value),
+      }),
+    });
+    document.querySelector("#retention-panel").hidden = true;
+    await renderSteward();
+  } catch (error) { alert(error.message); }
+});
+document.querySelector("#full-backup-button").addEventListener("click", async () => {
+  await createBackup("full");
+});
+document.querySelector("#incremental-backup-button").addEventListener("click", async () => {
+  await createBackup("incremental");
+});
+document.querySelector("#lifecycle-button").addEventListener("click", async () => {
+  try {
+    const result = await request("/api/v1/lifecycle/process", { method: "POST", headers: authHeaders() });
+    alert(`Жизненный цикл выполнен: архивировано ${result.archived}, срок хранения истёк у ${result.retention_expired}`);
+    await renderStorage();
+  } catch (error) { alert(error.message); }
+});
+async function createBackup(backupType) {
+  try {
+    await request(`/api/v1/backups?backup_type=${backupType}`, { method: "POST", headers: authHeaders() });
+    await renderStorage();
+  } catch (error) { alert(error.message); }
 }
 
 authForm.addEventListener("submit", async (event) => {

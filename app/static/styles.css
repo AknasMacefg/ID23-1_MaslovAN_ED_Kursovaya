@@ -82,6 +82,8 @@ select { min-height: 43px; outline: 0; cursor: pointer; }
 select:focus { border-color: var(--teal); box-shadow: 0 0 0 3px #18a9991c; }
 input[type="file"] { padding: 9px; background: #fcfdfd; cursor: pointer; }
 .form-hint { display: block; margin-top: 6px; color: var(--muted); font-size: 11px; }
+.wide-modal { width: min(760px, 100%); }
+.data-preview { max-height: 380px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 18px 0; padding: 15px; border: 1px solid var(--line); border-radius: 8px; background: #f7fafb; color: var(--ink); font: 12px/1.6 "DM Sans", sans-serif; }
 textarea { width: 100%; min-height: 90px; resize: vertical; }
 .compact { width: auto; margin: 0; }
 .card-list { display: grid; gap: 10px; margin-top: 20px; }

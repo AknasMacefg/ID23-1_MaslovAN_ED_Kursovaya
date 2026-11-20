@@ -20,6 +20,10 @@ class DataSetResponse(DataSetCreate):
     owner_id: int
     created_at: datetime
     file_name: str | None = None
+    retention_days: int | None = None
+    archive_after_days: int | None = None
+    classification: str = "internal"
+    is_archived: bool = False
     has_access: bool = False
 
 
