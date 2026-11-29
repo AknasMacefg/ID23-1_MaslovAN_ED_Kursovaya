@@ -8,6 +8,7 @@ services:
     volumes:
       - ./app/uploads:/app/app/uploads
       - ./backups:/app/backups
+      - ./data_source:/app/data_source:ro
     depends_on:
       db:
         condition: service_healthy

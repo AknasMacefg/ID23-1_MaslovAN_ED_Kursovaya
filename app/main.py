@@ -16,7 +16,9 @@ from app.core.config import get_settings
 from app.core.security import hash_password
 from app.db.base import Base
 from app.db.session import SessionLocal, engine
+from app.models.data import DataSet
 from app.models.user import User, UserRole
+from app.services.inventory import metadata_for_bytes, metadata_for_file
 
 
 async def seed_admin() -> None:
@@ -32,6 +34,37 @@ async def seed_admin() -> None:
                     role=UserRole.ADMIN,
                 )
             )
+            await db.commit()
+
+
+async def backfill_inventory_metadata() -> None:
+    app_root = Path(__file__).parent
+    async with SessionLocal() as db:
+        data_sets = list((await db.scalars(select(DataSet))).all())
+        changed = False
+        for data_set in data_sets:
+            if data_set.checksum_sha256 is not None:
+                continue
+            file_path = app_root / data_set.file_path if data_set.file_path else None
+            if file_path and file_path.is_file():
+                metadata = metadata_for_file(file_path)
+            elif data_set.file_path:
+                data_set.size_bytes = 0
+                data_set.checksum_sha256 = None
+                data_set.source_created_at = None
+                data_set.modified_at = data_set.created_at
+                changed = True
+                continue
+            else:
+                metadata = metadata_for_bytes(
+                    data_set.content.encode("utf-8"), data_set.created_at
+                )
+            data_set.size_bytes = metadata["size_bytes"]
+            data_set.checksum_sha256 = metadata["checksum_sha256"]
+            data_set.source_created_at = metadata["source_created_at"]
+            data_set.modified_at = metadata["modified_at"]
+            changed = True
+        if changed:
             await db.commit()
 
 
@@ -67,6 +100,42 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
                 "file_path VARCHAR(500)"
             )
         )
+        await connection.execute(
+            text("ALTER TABLE data_sets ADD COLUMN IF NOT EXISTS source_path VARCHAR(1000)")
+        )
+        await connection.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_data_sets_source_path "
+                "ON data_sets (source_path) WHERE source_path IS NOT NULL"
+            )
+        )
+        await connection.execute(
+            text("ALTER TABLE data_sets ADD COLUMN IF NOT EXISTS size_bytes INTEGER NOT NULL DEFAULT 0")
+        )
+        await connection.execute(text("ALTER TABLE data_sets ALTER COLUMN size_bytes TYPE BIGINT"))
+        await connection.execute(
+            text("ALTER TABLE data_sets ADD COLUMN IF NOT EXISTS checksum_sha256 VARCHAR(64)")
+        )
+        await connection.execute(
+            text("ALTER TABLE data_sets ADD COLUMN IF NOT EXISTS source_created_at TIMESTAMPTZ")
+        )
+        await connection.execute(
+            text("ALTER TABLE data_sets ADD COLUMN IF NOT EXISTS modified_at TIMESTAMPTZ")
+        )
+        await connection.execute(
+            text("ALTER TABLE data_sets ADD COLUMN IF NOT EXISTS last_accessed_at TIMESTAMPTZ")
+        )
+        await connection.execute(
+            text("ALTER TABLE access_requests ADD COLUMN IF NOT EXISTS responded_at TIMESTAMPTZ")
+        )
+        await connection.execute(
+            text("ALTER TABLE access_requests ADD COLUMN IF NOT EXISTS first_accessed_at TIMESTAMPTZ")
+        )
+        await connection.execute(
+            text("ALTER TABLE backups ADD COLUMN IF NOT EXISTS parent_backup_id INTEGER REFERENCES backups(id)")
+        )
+        await connection.execute(text("ALTER TABLE backups ALTER COLUMN size_bytes TYPE BIGINT"))
+    await backfill_inventory_metadata()
     await seed_admin()
     async with SessionLocal() as db:
         admin = await db.scalar(select(User).where(User.role == UserRole.ADMIN))

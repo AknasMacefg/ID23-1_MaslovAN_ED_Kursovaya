@@ -34,8 +34,15 @@ class BackupResponse(BaseModel):
     file_name: str
     checksum: str
     size_bytes: int
+    parent_backup_id: int | None = None
     status: str
     verification_details: str
     created_at: datetime
     verified_at: datetime | None
     restored_at: datetime | None
+
+
+class StorageParametersUpdate(BaseModel):
+    cost_rub_per_gib_month: float = Field(ge=0, le=1_000_000)
+    energy_kwh_per_tib_month: float = Field(ge=0, le=1_000_000)
+    source: str = Field(min_length=3, max_length=1000)

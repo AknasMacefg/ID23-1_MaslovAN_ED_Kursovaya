@@ -17,3 +17,5 @@ app/uploads/*
 !app/uploads/.gitkeep
 backups/*
 !backups/.gitkeep
+data_source/*
+!data_source/.gitkeep

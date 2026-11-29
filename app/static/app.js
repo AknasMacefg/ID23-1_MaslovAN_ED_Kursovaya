@@ -41,7 +41,11 @@ async function request(path, options = {}) {
     headers: { ...(isFormData ? {} : { "Content-Type": "application/json" }), ...(options.headers || {}) },
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.detail || "Не удалось выполнить запрос");
+  if (!response.ok) {
+    const error = new Error(data.detail || "Не удалось выполнить запрос");
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -75,13 +79,16 @@ function showDashboard(user) {
   document.querySelector('[data-panel="steward-panel"]').hidden = !["admin", "data_steward"].includes(user.role);
   document.querySelector('[data-panel="storage-panel"]').hidden = !["admin", "storage_admin"].includes(user.role);
   if (user.role === "admin") document.querySelector('[data-panel="users-panel"]').hidden = false;
-  loadDashboard();
+  document.querySelector("#storage-parameters-form").hidden = user.role !== "admin";
+  document.querySelector("#inventory-scan-button").hidden = !["admin", "data_steward"].includes(user.role);
+  loadDashboard().catch((error) => alert(`Не удалось загрузить данные кабинета: ${error.message}`));
 }
 
 async function loadDashboard() {
-  const [data, requests] = await Promise.all([
+  const [data, requests, statistics] = await Promise.all([
     request("/api/v1/data", { headers: authHeaders() }),
     request("/api/v1/data/requests/mine", { headers: authHeaders() }),
+    request("/api/v1/statistics", { headers: authHeaders() }),
   ]);
   document.querySelector("#data-count").textContent = data.filter((item) => item.has_access).length;
   document.querySelector("#request-count").textContent = requests.length;
@@ -89,6 +96,7 @@ async function loadDashboard() {
   myRequestRows = requests;
   renderData(dataRows);
   renderRequests(myRequestRows);
+  renderStatistics(statistics);
   if (currentUser.role === "admin" || currentUser.role === "data_owner") await renderOwnerRequests();
   if (currentUser.role === "admin") await renderUsers();
   if (["admin", "auditor"].includes(currentUser.role)) await renderAudit();
@@ -99,19 +107,150 @@ async function loadDashboard() {
 function renderData(data) {
   const list = document.querySelector("#data-list");
   list.innerHTML = data.length ? data.map((item) => `
-    <article class="data-card" data-type="${item.data_type}">
-      <div><h3>${escapeHtml(item.name)}</h3><p><span class="data-type">${escapeHtml(item.data_type)}</span> · ${item.has_access ? escapeHtml(item.description || "Описание отсутствует") : "Подайте заявку, чтобы получить доступ к содержимому."}</p></div>
-      <div class="card-actions">${item.has_access
+    <tr class="data-row" data-type="${escapeHtml(item.data_type)}" data-owner="${item.owner_id}" data-size="${item.size_bytes || 0}"
+      data-created="${item.created_at || ""}" data-access="${item.last_accessed_at || ""}">
+      <td><strong>${escapeHtml(item.name)}</strong><br><span class="panel-note">${item.has_access ? escapeHtml(item.description || "Описание отсутствует") : "Запросите доступ к содержимому."}</span></td>
+      <td>Пользователь #${item.owner_id}</td><td>${escapeHtml(item.data_type)}</td><td>${formatBytes(item.size_bytes)}</td>
+      <td>${formatDate(item.source_created_at)}</td><td>${formatDate(item.created_at)}</td><td>${formatDate(item.modified_at)}</td>
+      <td>${formatDate(item.last_accessed_at)}</td>
+      <td class="checksum" title="${escapeHtml(item.checksum_sha256 || "")}">${escapeHtml(item.checksum_sha256 || "—")}</td>
+      <td><div class="card-actions">${item.has_access
         ? `<button class="secondary-button view-data" data-id="${item.id}">Открыть</button><button class="secondary-button download-data" data-id="${item.id}" data-file-name="${escapeHtml(item.file_name || "")}">Скачать</button>`
-        : `<button class="secondary-button request-access" data-id="${item.id}">Запросить доступ</button>`}${(currentUser.role === "admin" || item.owner_id === currentUser.id) ? `<button class="secondary-button edit-data" data-id="${item.id}">Изменить</button><button class="secondary-button delete-data" data-id="${item.id}">Удалить</button>` : ""}</div>
-    </article>`).join("") : '<p class="panel-note">Данных пока нет.</p>';
+        : `<button class="secondary-button request-access" data-id="${item.id}">Запросить доступ</button>`}${(currentUser.role === "admin" || item.owner_id === currentUser.id) ? `<button class="secondary-button edit-data" data-id="${item.id}">Изменить</button><button class="secondary-button delete-data" data-id="${item.id}">Удалить</button>` : ""}</div></td>
+    </tr>`).join("") : '<tr><td colspan="10" class="panel-note">Данных пока нет.</td></tr>';
   list.querySelectorAll(".request-access").forEach((button) => button.addEventListener("click", () => openRequestForm(button.dataset.id)));
   list.querySelectorAll(".view-data").forEach((button) => button.addEventListener("click", () => viewData(button.dataset.id)));
   list.querySelectorAll(".download-data").forEach((button) => button.addEventListener("click", () => downloadData(button.dataset.id, button.dataset.fileName)));
   list.querySelectorAll(".edit-data").forEach((button) => button.addEventListener("click", () => editData(button.dataset.id, data)));
   list.querySelectorAll(".delete-data").forEach((button) => button.addEventListener("click", async () => {
-    if (confirm("Удалить этот набор данных?")) { await request(`/api/v1/data/${button.dataset.id}`, { method: "DELETE", headers: authHeaders() }); loadDashboard(); }
+    if (!confirm("Удалить этот набор данных?")) return;
+    try {
+      await request(`/api/v1/data/${button.dataset.id}`, { method: "DELETE", headers: authHeaders() });
+      await loadDashboard();
+    } catch (error) { alert(error.message); }
   }));
+  applyTableControls("data-list");
+}
+
+function formatBytes(bytes = 0) {
+  if (!bytes) return "0 Б";
+  const units = ["Б", "КБ", "МБ", "ГБ"];
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
+}
+
+function formatDate(value) {
+  return value ? new Date(value).toLocaleString("ru-RU") : "—";
+}
+
+function formatDuration(seconds) {
+  if (seconds == null) return "—";
+  if (seconds < 60) return `${seconds.toFixed(1)} сек.`;
+  if (seconds < 3600) return `${(seconds / 60).toFixed(1)} мин.`;
+  return `${(seconds / 3600).toFixed(1)} ч.`;
+}
+
+function formatStorageImpact(cost, energy) {
+  if (cost == null || energy == null) return "стоимость и энергия не настроены";
+  return `${cost} ₽/мес · ${energy} кВт·ч/мес`;
+}
+
+function renderStatistics(stats) {
+  document.querySelector("#statistics-summary").innerHTML = [
+    ["Пользователи", stats.users_count],
+    ["Наборы данных", stats.data_sets_count],
+    ["Объём каталога", formatBytes(stats.total_size_bytes)],
+    ["Среднее до первого доступа", formatDuration(stats.average_first_access_seconds)],
+  ].map(([label, value]) => `<article class="stat-card"><span class="stat-label">${label}</span><strong>${value}</strong></article>`).join("");
+  drawLineChart(
+    document.querySelector("#decision-chart"),
+    stats.series,
+    "average_decision_seconds",
+    "сек.",
+  );
+  drawLineChart(
+    document.querySelector("#access-chart"),
+    stats.series,
+    "average_first_access_seconds",
+    "сек.",
+  );
+  const typeEntries = Object.entries(stats.data_types).map(([name, value]) => ({
+    name,
+    value: value.size_bytes,
+  }));
+  drawBarChart(document.querySelector("#type-chart"), typeEntries, formatBytes);
+}
+
+function prepareCanvas(canvas) {
+  const ratio = window.devicePixelRatio || 1;
+  const width = Math.max(canvas.clientWidth, 280);
+  const height = 260;
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.scale(ratio, ratio);
+  context.clearRect(0, 0, width, height);
+  context.font = "11px DM Sans, sans-serif";
+  context.fillStyle = "#71808e";
+  return { context, width, height };
+}
+
+function drawBarChart(canvas, entries, formatValue) {
+  const chart = prepareCanvas(canvas);
+  if (!chart) return;
+  const { context, width, height } = chart;
+  if (!entries.length) {
+    context.fillText("Нет данных для построения", 12, 30);
+    return;
+  }
+  const max = Math.max(...entries.map((entry) => entry.value), 1);
+  const slot = (width - 100) / entries.length;
+  entries.forEach((entry, index) => {
+    const barHeight = (entry.value / max) * (height - 72);
+    const x = 70 + index * slot;
+    const y = height - 40 - barHeight;
+    context.fillStyle = "#18a999";
+    context.fillRect(x + 8, y, Math.max(slot - 18, 8), barHeight);
+    context.fillStyle = "#40505d";
+    context.fillText(entry.name, x + 4, height - 18);
+    context.fillText(formatValue(entry.value), x + 4, Math.max(y - 7, 12));
+  });
+}
+
+function drawLineChart(canvas, series, key, unit) {
+  const chart = prepareCanvas(canvas);
+  if (!chart) return;
+  const { context, width, height } = chart;
+  const points = series.filter((item) => item[key] != null);
+  if (!points.length) {
+    context.fillText("Решённых заявок пока нет", 12, 30);
+    return;
+  }
+  const max = Math.max(...points.map((item) => item[key]), 1);
+  const plotWidth = width - 58;
+  const plotHeight = height - 54;
+  context.strokeStyle = "#e2e8ec";
+  context.beginPath();
+  context.moveTo(42, 12);
+  context.lineTo(42, height - 40);
+  context.lineTo(width - 10, height - 40);
+  context.stroke();
+  context.strokeStyle = "#18a999";
+  context.lineWidth = 2;
+  context.beginPath();
+  points.forEach((item, index) => {
+    const x = 44 + (points.length === 1 ? plotWidth / 2 : (index / (points.length - 1)) * plotWidth);
+    const y = height - 42 - (item[key] / max) * plotHeight;
+    if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+  });
+  context.stroke();
+  context.fillStyle = "#71808e";
+  context.fillText(`${formatDuration(max)} максимум`, 45, 18);
+  const firstDate = points[0].date;
+  const lastDate = points[points.length - 1].date;
+  context.fillText(firstDate, 42, height - 16);
+  context.fillText(`${lastDate} · ${unit}`, Math.max(width - 120, 45), height - 16);
 }
 
 async function addData() {
@@ -135,7 +274,7 @@ async function editData(dataId, data) {
 
 function renderRequests(requests) {
   document.querySelector("#my-requests").innerHTML = requests.length ? requests.map((item) =>
-    `<article class="data-card" data-status="${item.status}"><div><h3>${escapeHtml(item.data_name || `Данные #${item.data_id}`)}</h3><p><span class="data-type">${escapeHtml(item.data_type || "other")}</span> · ${escapeHtml(item.reason)}</p></div><span class="request-status ${item.status}">${item.status === "approved" ? "Одобрена" : item.status === "rejected" ? "Отклонена" : "На рассмотрении"}</span></article>`
+    `<article class="data-card" data-status="${item.status}" data-created="${item.created_at}"><div><h3>${escapeHtml(item.data_name || `Данные #${item.data_id}`)}</h3><p><span class="data-type">${escapeHtml(item.data_type || "other")}</span> · ${escapeHtml(item.reason)}<br>Подана: ${formatDate(item.created_at)} · Решение: ${formatDate(item.responded_at)} · Первый доступ: ${formatDate(item.first_accessed_at)}</p></div><span class="request-status ${item.status}">${item.status === "approved" ? "Одобрена" : item.status === "rejected" ? "Отклонена" : "На рассмотрении"}</span></article>`
   ).join("") : '<p class="panel-note">Вы ещё не отправляли заявки.</p>';
 }
 
@@ -157,33 +296,45 @@ async function viewData(dataId) {
     document.querySelector("#data-view-panel").hidden = false;
     if (data.file_name && ["csv", "json", "text", "other"].includes(data.data_type)) {
       const fileResponse = await fetch(`/api/v1/data/${dataId}/download`, { headers: authHeaders() });
-      if (fileResponse.ok) {
-        document.querySelector("#data-view-content").textContent = await fileResponse.text();
-      }
+      if (!fileResponse.ok) throw new Error("Не удалось прочитать файл. Проверьте доступ и повторите попытку.");
+      document.querySelector("#data-view-content").textContent = await fileResponse.text();
     }
   } catch (error) { alert(error.message); }
 }
 
 async function downloadData(dataId, fileName = "") {
-  const response = await fetch(`/api/v1/data/${dataId}/download`, { headers: authHeaders() });
-  if (!response.ok) { alert("Не удалось скачать данные"); return; }
-  const blob = await response.blob();
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  const disposition = response.headers.get("Content-Disposition") || "";
-  const serverName = disposition.match(/filename="([^"]+)"/)?.[1];
-  link.download = serverName || fileName || `data-${dataId}.txt`;
-  link.click();
-  URL.revokeObjectURL(link.href);
+  try {
+    const response = await fetch(`/api/v1/data/${dataId}/download`, { headers: authHeaders() });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.detail || "Не удалось скачать данные");
+    }
+    const blob = await response.blob();
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    const disposition = response.headers.get("Content-Disposition") || "";
+    const serverName = disposition.match(/filename="([^"]+)"/)?.[1];
+    link.download = serverName || fileName || `data-${dataId}.txt`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  } catch (error) { alert(error.message); }
 }
 
 async function renderOwnerRequests() {
   ownerRequestRows = await request("/api/v1/data/requests/owner", { headers: authHeaders() });
   document.querySelector("#owner-requests").innerHTML = ownerRequestRows.length ? ownerRequestRows.map((item) =>
-    `<article class="data-card" data-status="${item.status}"><div><h3>${escapeHtml(item.data_name)} — ${escapeHtml(item.user_email)}</h3><p><span class="data-type">${escapeHtml(item.data_type || "other")}</span> · ${escapeHtml(item.reason)}<br>до ${new Date(item.access_until).toLocaleString("ru-RU")}</p></div><div class="card-actions">${item.status === "pending" ? `<button class="secondary-button approve-request" data-id="${item.id}">Принять</button><button class="secondary-button reject-request" data-id="${item.id}">Отклонить</button>` : `<span class="request-status ${item.status}">${item.status}</span>`}</div></article>`
+    `<article class="data-card" data-status="${item.status}" data-created="${item.created_at}"><div><h3>${escapeHtml(item.data_name)} — ${escapeHtml(item.user_email)}</h3><p><span class="data-type">${escapeHtml(item.data_type || "other")}</span> · ${escapeHtml(item.reason)}<br>до ${formatDate(item.access_until)} · подана ${formatDate(item.created_at)} · решена ${formatDate(item.responded_at)}</p></div><div class="card-actions">${item.status === "pending" ? `<button class="secondary-button approve-request" data-id="${item.id}">Принять</button><button class="secondary-button reject-request" data-id="${item.id}">Отклонить</button>` : `<span class="request-status ${item.status}">${item.status}</span>`}</div></article>`
   ).join("") : '<p class="panel-note">Новых заявок нет.</p>';
-  document.querySelectorAll(".approve-request").forEach((button) => button.addEventListener("click", async () => { await request(`/api/v1/data/requests/${button.dataset.id}/approve`, { method: "POST", headers: authHeaders() }); loadDashboard(); }));
-  document.querySelectorAll(".reject-request").forEach((button) => button.addEventListener("click", async () => { const reason = prompt("Причина отказа:"); if (reason) { await request(`/api/v1/data/requests/${button.dataset.id}/reject?rejection_reason=${encodeURIComponent(reason)}`, { method: "POST", headers: authHeaders() }); loadDashboard(); } }));
+  document.querySelectorAll(".approve-request").forEach((button) => button.addEventListener("click", async () => {
+    try { await request(`/api/v1/data/requests/${button.dataset.id}/approve`, { method: "POST", headers: authHeaders() }); await loadDashboard(); }
+    catch (error) { alert(error.message); }
+  }));
+  document.querySelectorAll(".reject-request").forEach((button) => button.addEventListener("click", async () => {
+    const reason = prompt("Причина отказа:");
+    if (!reason) return;
+    try { await request(`/api/v1/data/requests/${button.dataset.id}/reject?rejection_reason=${encodeURIComponent(reason)}`, { method: "POST", headers: authHeaders() }); await loadDashboard(); }
+    catch (error) { alert(error.message); }
+  }));
 }
 
 async function renderUsers() {
@@ -192,7 +343,12 @@ async function renderUsers() {
     `<article class="data-card" data-status="${user.is_active ? "active" : "blocked"}" data-role="${user.role}"><div><h3>${escapeHtml(user.email)}</h3><p>${user.is_active ? "Активен" : "Заблокирован"} · ${roleName(user.role)}</p></div><div class="card-actions"><select class="role-select" data-id="${user.id}"><option value="user" ${user.role === "user" ? "selected" : ""}>Пользователь</option><option value="data_owner" ${user.role === "data_owner" ? "selected" : ""}>Владелец данных</option><option value="auditor" ${user.role === "auditor" ? "selected" : ""}>Аудитор</option><option value="data_steward" ${user.role === "data_steward" ? "selected" : ""}>Специалист по управлению данными</option><option value="storage_admin" ${user.role === "storage_admin" ? "selected" : ""}>Администратор хранилища</option><option value="admin" ${user.role === "admin" ? "selected" : ""}>Администратор</option></select><button class="secondary-button status-button" data-id="${user.id}" data-active="${user.is_active}">${user.is_active ? "Заблокировать" : "Разблокировать"}</button></div></article>`
   ).join("");
   document.querySelectorAll(".role-select").forEach((select) => select.addEventListener("change", async () => {
-    await request(`/api/v1/users/${select.dataset.id}/role`, { method: "PATCH", headers: authHeaders(), body: JSON.stringify({ role: select.value }) });
+    try {
+      await request(`/api/v1/users/${select.dataset.id}/role`, { method: "PATCH", headers: authHeaders(), body: JSON.stringify({ role: select.value }) });
+    } catch (error) {
+      alert(error.message);
+      await renderUsers();
+    }
   }));
   document.querySelectorAll(".status-button").forEach((button) => button.addEventListener("click", async () => {
     try {
@@ -212,8 +368,13 @@ async function renderAudit() {
     `<article class="data-card" data-action="${event.action}"><div><h3>${escapeHtml(event.action)}</h3><p>${escapeHtml(event.actor_email)} · ${escapeHtml(event.data_name || "Системное действие")}<br>${escapeHtml(event.details)}</p></div><time>${new Date(event.created_at).toLocaleString("ru-RU")}</time></article>`
   ).join("") : '<p class="panel-note">Событий пока нет.</p>';
   const ecology = await request("/api/v1/audit/ecology", { headers: authHeaders() });
-  document.querySelector("#ecology-storage").textContent = `${(ecology.upload_bytes / 1024 / 1024).toFixed(2)} МБ`;
-  document.querySelector("#ecology-details").textContent = `Резервные копии: ${(ecology.backup_bytes / 1024 / 1024).toFixed(2)} МБ · Расчётная стоимость: ${ecology.estimated_monthly_cost_rub} руб./мес · Энергия: ${ecology.estimated_monthly_energy_kwh} кВт·ч`;
+  document.querySelector("#ecology-storage").textContent = formatBytes(ecology.data_bytes);
+  document.querySelector("#ecology-details").textContent =
+    `Наборы: ${ecology.data_sets} · Резервные копии: ${formatBytes(ecology.backup_bytes)} · Итого: ${formatBytes(ecology.total_bytes)} · ` +
+    `Стоимость: ${ecology.estimated_monthly_cost_rub == null ? "не настроена" : `${ecology.estimated_monthly_cost_rub} ₽/мес`} · ` +
+    `Энергия: ${ecology.estimated_monthly_energy_kwh == null ? "не настроена" : `${ecology.estimated_monthly_energy_kwh} кВт·ч/мес`} · ` +
+    `Дубли: ${formatBytes(ecology.duplicate_bytes)} (${formatStorageImpact(ecology.duplicate_monthly_cost_rub, ecology.duplicate_monthly_energy_kwh)}) · ` +
+    `Неактуальные: ${formatBytes(ecology.inactive_bytes)} (${formatStorageImpact(ecology.inactive_monthly_cost_rub, ecology.inactive_monthly_energy_kwh)})`;
 }
 
 async function renderSteward() {
@@ -226,13 +387,47 @@ async function renderSteward() {
     const result = prompt("Результат проверки качества:");
     if (!result) return;
     const duplicate = confirm("Подтвердить выявленный дубль?");
-    await request(`/api/v1/data/${button.dataset.id}/quality-check`, { method: "POST", headers: authHeaders(), body: JSON.stringify({ duplicate_confirmed: duplicate, result }) });
-    await renderSteward();
+    try {
+      await request(`/api/v1/data/${button.dataset.id}/quality-check`, { method: "POST", headers: authHeaders(), body: JSON.stringify({ duplicate_confirmed: duplicate, result }) });
+      await renderSteward();
+    } catch (error) { alert(error.message); }
   }));
   document.querySelectorAll(".archive-button").forEach((button) => button.addEventListener("click", async () => {
-    await request(`/api/v1/data/${button.dataset.id}/archive`, { method: "POST", headers: authHeaders() });
-    await renderSteward();
+    try {
+      await request(`/api/v1/data/${button.dataset.id}/archive`, { method: "POST", headers: authHeaders() });
+      await renderSteward();
+    } catch (error) { alert(error.message); }
   }));
+  await renderRedundancy();
+}
+
+async function renderRedundancy() {
+  const report = await request("/api/v1/data/analysis/redundancy?inactive_days=90", { headers: authHeaders() });
+  const summary = document.querySelector("#redundancy-summary");
+  summary.textContent = `Полные дубликаты: ${report.duplicate_groups.length} групп, потенциально высвобождаемый объём ${formatBytes(report.duplicate_bytes)}. Версии: ${report.version_groups.length} групп. Неактивны 90+ дней: ${report.inactive_candidates.length} объектов, ${formatBytes(report.inactive_bytes)}. Кандидаты требуют проверки перед удалением.`;
+  const rows = [
+    ...report.duplicate_groups.map((group) => ({
+      title: "Полные дубликаты",
+      reason: `Совпадение SHA-256 ${group.checksum_sha256}`,
+      candidates: group.data_sets,
+      bytes: group.reclaimable_bytes,
+    })),
+    ...report.version_groups.map((group) => ({
+      title: "Возможные версии",
+      reason: `Похожие имена: ${group.normalized_name}`,
+      candidates: group.data_sets,
+      bytes: 0,
+    })),
+    ...report.inactive_candidates.map((item) => ({
+      title: "Давно не использовался",
+      reason: "Нет обращений за последние 90 дней",
+      candidates: [item],
+      bytes: item.size_bytes,
+    })),
+  ];
+  document.querySelector("#redundancy-list").innerHTML = rows.length ? rows.map((row) =>
+    `<article class="data-card"><div><h3>${escapeHtml(row.title)} · ${formatBytes(row.bytes)}</h3><p>${escapeHtml(row.reason)}<br>${row.candidates.map((item) => `${escapeHtml(item.name)} (#${item.id}, ${formatBytes(item.size_bytes)})`).join("<br>")}</p></div></article>`
+  ).join("") : '<p class="panel-note">Кандидатов не обнаружено.</p>';
 }
 
 function openRetention(dataId, data) {
@@ -257,7 +452,16 @@ async function renderStorage() {
     try { await request(`/api/v1/backups/${button.dataset.id}/restore`, { method: "POST", headers: authHeaders() }); await renderStorage(); } catch (error) { alert(error.message); }
   }));
   const ecology = await request("/api/v1/audit/ecology", { headers: authHeaders() });
-  document.querySelector("#storage-summary").innerHTML = `<article class="stat-card"><span class="stat-label">Файлы</span><strong>${(ecology.upload_bytes / 1024 / 1024).toFixed(2)} МБ</strong></article><article class="stat-card"><span class="stat-label">Копии</span><strong>${(ecology.backup_bytes / 1024 / 1024).toFixed(2)} МБ</strong></article><article class="stat-card"><span class="stat-label">Расчёт стоимости</span><strong>${ecology.estimated_monthly_cost_rub} ₽</strong></article>`;
+  document.querySelector("#storage-summary").innerHTML = [
+    ["Каталог", formatBytes(ecology.data_bytes)],
+    ["Резервные копии", formatBytes(ecology.backup_bytes)],
+    ["Стоимость / мес.", ecology.estimated_monthly_cost_rub == null ? "Не задана" : `${ecology.estimated_monthly_cost_rub} ₽`],
+    ["Энергия / мес.", ecology.estimated_monthly_energy_kwh == null ? "Не задана" : `${ecology.estimated_monthly_energy_kwh} кВт·ч`],
+  ].map(([label, value]) => `<article class="stat-card"><span class="stat-label">${label}</span><strong>${value}</strong></article>`).join("");
+  const parameters = await request("/api/v1/settings/storage", { headers: authHeaders() });
+  document.querySelector("#storage-cost-rate").value = parameters.cost_rub_per_gib_month ?? "";
+  document.querySelector("#storage-energy-rate").value = parameters.energy_kwh_per_tib_month ?? "";
+  document.querySelector("#storage-source").value = parameters.source || "";
   const data = await request("/api/v1/data", { headers: authHeaders() });
   document.querySelector("#storage-delete-list").innerHTML = data.length ? data.map((item) =>
     `<article class="data-card"><div><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.classification || "internal")} · ${item.is_archived ? "Архивировано" : "Не архивировано"}</p></div><button class="secondary-button confirmed-delete" data-id="${item.id}">Подтвердить безопасное удаление</button></article>`
@@ -272,25 +476,60 @@ document.querySelector("#data-view-download").addEventListener("click", () => do
   document.querySelector("#data-view-download").dataset.id,
   document.querySelector("#data-view-download").dataset.fileName,
 ));
+document.querySelector("#analyze-data-button").addEventListener("click", async () => {
+  try { await renderRedundancy(); }
+  catch (error) { alert(`Не удалось проанализировать каталог: ${error.message}`); }
+});
+document.querySelector("#inventory-scan-button").addEventListener("click", async () => {
+  try {
+    const result = await request("/api/v1/data/inventory/scan", {
+      method: "POST",
+      headers: authHeaders(),
+    });
+    alert(`Инвентаризация завершена: найдено ${result.source_files_seen}, добавлено ${result.added}, обновлено ${result.updated}, без изменений ${result.unchanged}.`);
+    await loadDashboard();
+  } catch (error) { alert(error.message); }
+});
+document.querySelector("#storage-parameters-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await request("/api/v1/settings/storage", {
+      method: "PATCH",
+      headers: authHeaders(),
+      body: JSON.stringify({
+        cost_rub_per_gib_month: Number(document.querySelector("#storage-cost-rate").value),
+        energy_kwh_per_tib_month: Number(document.querySelector("#storage-energy-rate").value),
+        source: document.querySelector("#storage-source").value,
+      }),
+    });
+    await renderStorage();
+    if (["admin", "auditor"].includes(currentUser.role)) await renderAudit();
+    alert("Параметры расчёта сохранены.");
+  } catch (error) { alert(error.message); }
+});
 document.querySelector("#audit-export-button").addEventListener("click", async () => {
-  const response = await fetch("/api/v1/audit/export", { headers: authHeaders() });
-  if (!response.ok) { alert("Не удалось выгрузить журнал"); return; }
-  const blob = await response.blob();
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = "audit-report.csv";
-  link.click();
-  URL.revokeObjectURL(link.href);
+  try {
+    const response = await fetch("/api/v1/audit/export", { headers: authHeaders() });
+    if (!response.ok) throw new Error("Не удалось выгрузить журнал");
+    const blob = await response.blob();
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "audit-report.csv";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  } catch (error) { alert(error.message); }
 });
 document.querySelector("#ecology-export-button").addEventListener("click", async () => {
-  const response = await fetch("/api/v1/audit/ecology/export", { headers: authHeaders() });
-  if (!response.ok) { alert("Не удалось выгрузить отчёт"); return; }
-  const blob = await response.blob();
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = "ecology-report.csv";
-  link.click();
-  URL.revokeObjectURL(link.href);
+  try {
+    const response = await fetch("/api/v1/audit/ecology/export", { headers: authHeaders() });
+    if (!response.ok) throw new Error("Не удалось выгрузить отчёт");
+    const blob = await response.blob();
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "storage-report.csv";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  } catch (error) { alert(error.message); }
 });
 document.querySelector("#retention-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -351,6 +590,11 @@ authForm.addEventListener("submit", async (event) => {
 document.querySelectorAll(".nav-button").forEach((button) => button.addEventListener("click", () => {
   document.querySelectorAll(".nav-button").forEach((item) => item.classList.toggle("active", item === button));
   document.querySelectorAll(".panel").forEach((panel) => { panel.hidden = panel.id !== button.dataset.panel; });
+  if (button.dataset.panel === "stats-panel") {
+    request("/api/v1/statistics", { headers: authHeaders() })
+      .then(renderStatistics)
+      .catch((error) => alert(`Не удалось загрузить статистику: ${error.message}`));
+  }
 }));
 document.querySelector("#profile-button").addEventListener("click", () => { document.querySelector("#profile-email").value = currentUser.email; document.querySelector("#profile-panel").hidden = false; });
 document.querySelector("#about-button").addEventListener("click", () => { document.querySelector("#about-panel").hidden = false; });
@@ -369,7 +613,10 @@ document.querySelector("#data-form").addEventListener("submit", async (event) =>
   formData.append("description", document.querySelector("#data-description").value);
   formData.append("content", document.querySelector("#data-content").value);
   const file = document.querySelector("#data-file").files[0];
-  if (file) formData.append("file", file);
+  if (file) {
+    formData.append("file", file);
+    if (file.lastModified) formData.append("source_modified_at", new Date(file.lastModified).toISOString());
+  }
   const dataId = document.querySelector("#data-id").value;
   try {
     await request(dataId ? `/api/v1/data/${dataId}` : "/api/v1/data", {
@@ -393,19 +640,28 @@ document.querySelector("#request-form").addEventListener("submit", async (event)
   } catch (error) { alert(error.message); }
 });
 function applyTableControls(target) {
-  const search = document.querySelector(`.table-search[data-target="${target}"]`).value.toLowerCase();
-  const sort = document.querySelector(`.table-sort[data-target="${target}"]`).value;
+  const search = (document.querySelector(`.table-search[data-target="${target}"]`)?.value || "").toLowerCase();
+  const sort = document.querySelector(`.table-sort[data-target="${target}"]`)?.value || "";
   const list = document.querySelector(`#${target}`);
-  const cards = [...list.children].filter((item) => item.matches(".data-card"));
+  const cards = [...list.children].filter((item) => item.matches(".data-card, .data-row"));
   const filters = [...document.querySelectorAll(`.table-filter[data-target="${target}"]`)];
   cards.forEach((item) => {
     const matchesSearch = item.textContent.toLowerCase().includes(search);
     const matchesFilters = filters.every((filter) => !filter.value || item.dataset[filter.dataset.field] === filter.value);
     item.hidden = !matchesSearch || !matchesFilters;
   });
-  cards.sort((left, right) => sort === "status"
-    ? left.textContent.localeCompare(right.textContent, "ru")
-    : sort === "name" ? left.querySelector("h3").textContent.localeCompare(right.querySelector("h3").textContent, "ru") : 0);
+  cards.sort((left, right) => {
+    if (sort === "status") return left.textContent.localeCompare(right.textContent, "ru");
+    if (sort === "name") {
+      const leftName = left.querySelector("h3, td:first-child strong")?.textContent || "";
+      const rightName = right.querySelector("h3, td:first-child strong")?.textContent || "";
+      return leftName.localeCompare(rightName, "ru");
+    }
+    if (sort === "size") return Number(right.dataset.size || 0) - Number(left.dataset.size || 0);
+    if (sort === "access") return (Date.parse(right.dataset.access || "") || 0) - (Date.parse(left.dataset.access || "") || 0);
+    if (sort === "newest") return (Date.parse(right.dataset.created || "") || 0) - (Date.parse(left.dataset.created || "") || 0);
+    return 0;
+  });
   cards.forEach((card) => list.append(card));
 }
 document.querySelectorAll(".table-search, .table-filter").forEach((control) => control.addEventListener("input", () => applyTableControls(control.dataset.target)));
@@ -418,6 +674,11 @@ document.querySelector("#logout-button").addEventListener("click", () => { local
 async function restoreSession() {
   const token = localStorage.getItem(tokenKey);
   if (!token) return;
-  try { showDashboard(await request("/api/v1/auth/me", { headers: authHeaders() })); } catch { localStorage.removeItem(tokenKey); }
+  try {
+    showDashboard(await request("/api/v1/auth/me", { headers: authHeaders() }));
+  } catch (error) {
+    if (error.status === 401 || error.status === 403) localStorage.removeItem(tokenKey);
+    else showMessage(`Не удалось восстановить сессию: ${error.message}`);
+  }
 }
 restoreSession();

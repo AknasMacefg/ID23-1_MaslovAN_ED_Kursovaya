@@ -1,22 +1,31 @@
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated
+import shutil
+from typing import Annotated, TypeAlias
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, PlainTextResponse
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_user, require_roles
+from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.data import AccessRequest, DataSet, RequestStatus
+from app.models.governance import AuditEvent
 from app.models.user import User, UserRole
 from app.schemas.data import AccessRequestCreate, AccessRequestResponse, DataSetResponse
 from app.services.audit import log_audit_event
+from app.services.inventory import (
+    InventoryMetadata,
+    metadata_for_bytes,
+    metadata_for_file,
+    redundancy_report,
+)
 
 router = APIRouter(prefix="/data", tags=["Данные и заявки"])
-Db = Annotated[AsyncSession, Depends(get_db)]
+Db: TypeAlias = Annotated[AsyncSession, Depends(get_db)]
 UPLOAD_DIR = Path(__file__).resolve().parents[2] / "uploads"
 ALLOWED_TYPES = {"csv", "json", "excel", "word", "text", "other"}
 TYPE_EXTENSIONS = {
@@ -26,9 +35,22 @@ TYPE_EXTENSIONS = {
     "word": {".doc", ".docx"},
     "text": {".txt"},
 }
+EXTENSION_TYPES = {
+    ".csv": "csv",
+    ".json": "json",
+    ".xls": "excel",
+    ".xlsx": "excel",
+    ".doc": "word",
+    ".docx": "word",
+    ".txt": "text",
+}
 
 
-async def store_upload(upload: UploadFile, data_type: str) -> tuple[str, str]:
+async def store_upload(
+    upload: UploadFile,
+    data_type: str,
+    source_modified_at: datetime | None = None,
+) -> tuple[str, str, InventoryMetadata]:
     if not upload.filename:
         raise HTTPException(status_code=422, detail="Файл не выбран")
     suffix = Path(upload.filename).suffix.lower()
@@ -44,7 +66,14 @@ async def store_upload(upload: UploadFile, data_type: str) -> tuple[str, str]:
     with target.open("wb") as saved_file:
         while chunk := await upload.read(1024 * 1024):
             saved_file.write(chunk)
-    return upload.filename[:255], str(target.relative_to(UPLOAD_DIR.parent))
+    metadata = metadata_for_file(target)
+    if source_modified_at is not None:
+        metadata["modified_at"] = source_modified_at
+    return (
+        upload.filename[:255],
+        str(target.relative_to(UPLOAD_DIR.parent)),
+        metadata,
+    )
 
 
 async def get_data_set(data_id: int, db: AsyncSession) -> DataSet:
@@ -85,6 +114,22 @@ async def has_access(data_set: DataSet, user: User, db: AsyncSession) -> bool:
     return False
 
 
+async def record_data_access(data_set: DataSet, user: User, db: AsyncSession) -> None:
+    now = datetime.now(timezone.utc)
+    data_set.last_accessed_at = now
+    requests = await db.scalars(
+        select(AccessRequest).where(
+            AccessRequest.data_id == data_set.id,
+            AccessRequest.user_id == user.id,
+            AccessRequest.status == RequestStatus.APPROVED,
+            AccessRequest.access_until > now,
+            AccessRequest.first_accessed_at.is_(None),
+        )
+    )
+    for access_request in requests:
+        access_request.first_accessed_at = now
+
+
 @router.get("", response_model=list[DataSetResponse])
 async def list_data(db: Db, user: Annotated[User, Depends(get_current_user)]) -> list[DataSetResponse]:
     data_sets = (await db.scalars(select(DataSet).order_by(DataSet.created_at.desc()))).all()
@@ -96,6 +141,143 @@ async def list_data(db: Db, user: Annotated[User, Depends(get_current_user)]) ->
     ]
 
 
+@router.get("/analysis/redundancy")
+async def analyze_redundancy(
+    db: Db,
+    _: Annotated[User, Depends(get_current_user)],
+    inactive_days: int = 90,
+) -> dict[str, object]:
+    if not 1 <= inactive_days <= 36500:
+        raise HTTPException(status_code=422, detail="Период неактивности должен быть от 1 до 36500 дней")
+    data_sets = list((await db.scalars(select(DataSet).order_by(DataSet.id))).all())
+    return redundancy_report(data_sets, inactive_days)
+
+
+@router.post("/inventory/scan")
+async def scan_inventory_source(
+    db: Db,
+    user: Annotated[
+        User,
+        Depends(require_roles(UserRole.ADMIN, UserRole.DATA_STEWARD)),
+    ],
+) -> dict[str, int | str]:
+    source_root = get_settings().inventory_source_dir.expanduser().resolve()
+    if not source_root.is_dir():
+        raise HTTPException(
+            status_code=503,
+            detail=f"Каталог источника данных недоступен: {source_root}",
+        )
+    existing_rows = list((await db.scalars(select(DataSet))).all())
+    existing_by_path = {
+        data_set.source_path: data_set
+        for data_set in existing_rows
+        if data_set.source_path is not None
+    }
+    new_paths: list[Path] = []
+    replaced_paths: list[str] = []
+    added = updated = unchanged = scanned = 0
+    try:
+        for source_file in sorted(source_root.rglob("*")):
+            if source_file.name == ".gitkeep" or source_file.is_symlink() or not source_file.is_file():
+                continue
+            resolved_source = source_file.resolve()
+            if not resolved_source.is_relative_to(source_root):
+                continue
+            relative_path = source_file.relative_to(source_root).as_posix()
+            if len(relative_path) > 1000:
+                raise HTTPException(status_code=422, detail="Путь объекта источника слишком длинный")
+            scanned += 1
+            data_type = EXTENSION_TYPES.get(source_file.suffix.lower(), "other")
+            metadata = metadata_for_file(resolved_source)
+            data_set = existing_by_path.get(relative_path)
+            if (
+                data_set is not None
+                and data_set.checksum_sha256 == metadata["checksum_sha256"]
+                and data_set.size_bytes == metadata["size_bytes"]
+                and data_set.modified_at == metadata["modified_at"]
+                and data_set.file_name == source_file.name[:255]
+                and data_set.data_type == data_type
+            ):
+                unchanged += 1
+                continue
+
+            safe_name = f"{uuid4().hex}{source_file.suffix.lower()}"
+            UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            target = UPLOAD_DIR / safe_name
+            shutil.copyfile(resolved_source, target)
+            new_paths.append(target)
+            stored_path = str(target.relative_to(UPLOAD_DIR.parent))
+            if data_set is None:
+                data_set = DataSet(
+                    name=relative_path[:255],
+                    data_type=data_type,
+                    description="Импортировано из настроенного файлового источника",
+                    file_name=source_file.name[:255],
+                    file_path=stored_path,
+                    source_path=relative_path,
+                    owner_id=user.id,
+                    **metadata,
+                )
+                db.add(data_set)
+                await db.flush()
+                await log_audit_event(
+                    db,
+                    user,
+                    "data_created",
+                    data_id=data_set.id,
+                    data_name=data_set.name,
+                    details=f"Filesystem inventory: {relative_path}",
+                )
+                existing_by_path[relative_path] = data_set
+                added += 1
+            else:
+                if data_set.file_path:
+                    replaced_paths.append(data_set.file_path)
+                data_set.file_name = source_file.name[:255]
+                data_set.file_path = stored_path
+                data_set.data_type = data_type
+                data_set.size_bytes = metadata["size_bytes"]
+                data_set.checksum_sha256 = metadata["checksum_sha256"]
+                data_set.source_created_at = metadata["source_created_at"]
+                data_set.modified_at = metadata["modified_at"]
+                await log_audit_event(
+                    db,
+                    user,
+                    "data_updated",
+                    data_id=data_set.id,
+                    data_name=data_set.name,
+                    details=f"Filesystem inventory updated: {relative_path}",
+                )
+                updated += 1
+        await db.commit()
+    except OSError as error:
+        await db.rollback()
+        for path in new_paths:
+            if path.is_file():
+                path.unlink()
+        raise HTTPException(
+            status_code=503,
+            detail=f"Не удалось прочитать файловый источник: {error}",
+        ) from None
+    except Exception:
+        await db.rollback()
+        for path in new_paths:
+            if path.is_file():
+                path.unlink()
+        raise
+
+    for relative_path in replaced_paths:
+        old_path = Path(__file__).resolve().parents[2] / relative_path
+        if old_path.is_file():
+            old_path.unlink()
+    return {
+        "source_files_seen": scanned,
+        "added": added,
+        "updated": updated,
+        "unchanged": unchanged,
+    }
+
+
 @router.post("", response_model=DataSetResponse, status_code=status.HTTP_201_CREATED)
 async def create_data(
     db: Db,
@@ -105,12 +287,14 @@ async def create_data(
     description: Annotated[str, Form()] = "",
     content: Annotated[str, Form()] = "",
     file: Annotated[UploadFile | None, File()] = None,
+    source_modified_at: Annotated[datetime | None, Form()] = None,
 ) -> DataSet:
     if data_type not in ALLOWED_TYPES:
         raise HTTPException(status_code=422, detail="Недопустимый тип данных")
     file_name = file_path = None
+    metadata: InventoryMetadata = metadata_for_bytes(content.encode("utf-8"))
     if file is not None:
-        file_name, file_path = await store_upload(file, data_type)
+        file_name, file_path, metadata = await store_upload(file, data_type, source_modified_at)
     data_set = DataSet(
         name=name,
         data_type=data_type,
@@ -118,6 +302,7 @@ async def create_data(
         content=content,
         file_name=file_name,
         file_path=file_path,
+        **metadata,
         owner_id=user.id,
     )
     db.add(data_set)
@@ -138,6 +323,7 @@ async def get_data(
     if not await has_access(data_set, user, db):
         raise HTTPException(status_code=403, detail="Сначала получите доступ к данным")
     await log_audit_event(db, user, "data_viewed", data_id=data_set.id, data_name=data_set.name)
+    await record_data_access(data_set, user, db)
     await db.commit()
     return DataSetResponse.model_validate(data_set).model_copy(update={"has_access": True})
 
@@ -151,16 +337,18 @@ async def download_data(
     data_set = await get_data_set(data_id, db)
     if not await has_access(data_set, user, db):
         raise HTTPException(status_code=403, detail="Сначала получите доступ к данным")
+    file_path = Path(__file__).resolve().parents[2] / data_set.file_path if data_set.file_path else None
+    if file_path and not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Файл набора данных отсутствует в хранилище")
     await log_audit_event(db, user, "data_downloaded", data_id=data_set.id, data_name=data_set.name)
+    await record_data_access(data_set, user, db)
     await db.commit()
-    if data_set.file_path:
-        file_path = Path(__file__).resolve().parents[2] / data_set.file_path
-        if file_path.is_file():
-            return FileResponse(
-                file_path,
-                filename=data_set.file_name or f"data-{data_id}",
-                media_type="application/octet-stream",
-            )
+    if file_path:
+        return FileResponse(
+            file_path,
+            filename=data_set.file_name or f"data-{data_id}",
+            media_type="application/octet-stream",
+        )
     return PlainTextResponse(
         data_set.content,
         headers={"Content-Disposition": f'attachment; filename="data-{data_id}.txt"'},
@@ -177,6 +365,7 @@ async def update_data(
     description: Annotated[str, Form()] = "",
     content: Annotated[str, Form()] = "",
     file: Annotated[UploadFile | None, File()] = None,
+    source_modified_at: Annotated[datetime | None, Form()] = None,
 ) -> DataSet:
     data_set = await get_data_set(data_id, db)
     if user.role != UserRole.ADMIN and data_set.owner_id != user.id:
@@ -187,12 +376,29 @@ async def update_data(
     data_set.data_type = data_type
     data_set.description = description
     data_set.content = content
+    old_file_path = data_set.file_path
     if file is not None:
-        data_set.file_name, data_set.file_path = await store_upload(file, data_type)
+        data_set.file_name, data_set.file_path, metadata = await store_upload(
+            file, data_type, source_modified_at
+        )
+        data_set.size_bytes = metadata["size_bytes"]
+        data_set.checksum_sha256 = metadata["checksum_sha256"]
+        data_set.source_created_at = metadata["source_created_at"]
+        data_set.modified_at = metadata["modified_at"]
+    elif data_set.file_path is None:
+        metadata = metadata_for_bytes(content.encode("utf-8"))
+        data_set.size_bytes = metadata["size_bytes"]
+        data_set.checksum_sha256 = metadata["checksum_sha256"]
+        data_set.source_created_at = metadata["source_created_at"]
+        data_set.modified_at = metadata["modified_at"]
     await db.commit()
     await db.refresh(data_set)
     await log_audit_event(db, user, "data_updated", data_id=data_set.id, data_name=data_set.name)
     await db.commit()
+    if file is not None and old_file_path and old_file_path != data_set.file_path:
+        old_path = Path(__file__).resolve().parents[2] / old_file_path
+        if old_path.is_file():
+            old_path.unlink()
     return data_set
 
 
@@ -205,11 +411,18 @@ async def delete_data(
     data_set = await get_data_set(data_id, db)
     if user.role != UserRole.ADMIN and data_set.owner_id != user.id:
         raise HTTPException(status_code=403, detail="Удалять можно только свои данные")
+    file_path = Path(__file__).resolve().parents[2] / data_set.file_path if data_set.file_path else None
     await db.execute(delete(AccessRequest).where(AccessRequest.data_id == data_id))
+    await db.execute(
+        update(AuditEvent).where(AuditEvent.data_id == data_id).values(data_id=None)
+    )
+    await log_audit_event(
+        db, user, "data_deleted", data_name=data_set.name, details="Deleted by owner or administrator"
+    )
     await db.delete(data_set)
     await db.commit()
-    await log_audit_event(db, user, "data_deleted", data_id=data_id, data_name=data_set.name)
-    await db.commit()
+    if file_path and file_path.is_file():
+        file_path.unlink()
 
 
 @router.post("/{data_id}/requests", response_model=AccessRequestResponse, status_code=201)
@@ -302,6 +515,7 @@ async def approve_request(
         raise HTTPException(status_code=403, detail="Заявка относится не к вашим данным")
     access_request.status = RequestStatus.APPROVED
     access_request.rejection_reason = None
+    access_request.responded_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(access_request)
     await log_audit_event(db, user, "access_granted", data_id=data_set.id, data_name=data_set.name)
@@ -324,6 +538,7 @@ async def reject_request(
         raise HTTPException(status_code=403, detail="Заявка относится не к вашим данным")
     access_request.status = RequestStatus.REJECTED
     access_request.rejection_reason = rejection_reason
+    access_request.responded_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(access_request)
     await log_audit_event(db, user, "access_rejected", data_id=data_set.id, data_name=data_set.name, details=rejection_reason)

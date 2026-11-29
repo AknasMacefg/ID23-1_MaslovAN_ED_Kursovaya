@@ -20,6 +20,11 @@ class DataSetResponse(DataSetCreate):
     owner_id: int
     created_at: datetime
     file_name: str | None = None
+    size_bytes: int = 0
+    checksum_sha256: str | None = None
+    source_created_at: datetime | None = None
+    modified_at: datetime | None = None
+    last_accessed_at: datetime | None = None
     retention_days: int | None = None
     archive_after_days: int | None = None
     classification: str = "internal"
@@ -43,6 +48,8 @@ class AccessRequestResponse(BaseModel):
     status: RequestStatus
     rejection_reason: str | None
     created_at: datetime
+    responded_at: datetime | None = None
+    first_accessed_at: datetime | None = None
     data_name: str | None = None
     data_type: DataType | None = None
     user_email: str | None = None
