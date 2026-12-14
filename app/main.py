@@ -2,11 +2,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 from sqlalchemy import select, text
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.auth import router as auth_router
 from app.api.v1.data import router as data_router
@@ -138,6 +139,22 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             )
         )
         await connection.execute(
+            text(
+                "ALTER TABLE access_requests ADD COLUMN IF NOT EXISTS "
+                "requested_duration_minutes INTEGER"
+            )
+        )
+        await connection.execute(
+            text(
+                "UPDATE access_requests SET requested_duration_minutes = "
+                "GREATEST(1, CEIL(EXTRACT(EPOCH FROM (access_until - created_at)) / 60)::INTEGER) "
+                "WHERE requested_duration_minutes IS NULL AND access_until IS NOT NULL"
+            )
+        )
+        await connection.execute(
+            text("ALTER TABLE access_requests ALTER COLUMN access_until DROP NOT NULL")
+        )
+        await connection.execute(
             text("ALTER TABLE backups ADD COLUMN IF NOT EXISTS parent_backup_id INTEGER REFERENCES backups(id)")
         )
         await connection.execute(text("ALTER TABLE backups ALTER COLUMN size_bytes TYPE BIGINT"))
@@ -163,6 +180,24 @@ app.include_router(governance_router, prefix="/api/v1")
 
 static_dir = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+
+@app.exception_handler(StarletteHTTPException)
+async def handle_http_error(
+    request: Request,
+    error: StarletteHTTPException,
+) -> FileResponse | JSONResponse:
+    accepts_html = "text/html" in request.headers.get("accept", "")
+    if error.status_code in (403, 404) and (
+        not request.url.path.startswith("/api/") or accepts_html
+    ):
+        page_name = "403.html" if error.status_code == 403 else "404.html"
+        return FileResponse(static_dir / page_name, status_code=error.status_code)
+    return JSONResponse(
+        {"detail": error.detail},
+        status_code=error.status_code,
+        headers=error.headers,
+    )
 
 
 @app.get("/", include_in_schema=False)

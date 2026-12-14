@@ -23,6 +23,8 @@ class AuditAction(StrEnum):
     BACKUP_RESTORED = "backup_restored"
     QUALITY_CHECKED = "quality_checked"
     DUPLICATE_CONFIRMED = "duplicate_confirmed"
+    USER_CREATED = "user_created"
+    USER_DELETED = "user_deleted"
 
 
 class AuditEvent(Base):

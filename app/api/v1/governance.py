@@ -16,7 +16,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_user, require_roles
+from app.api.dependencies import require_roles
 from app.api.v1.data import UPLOAD_DIR
 from app.db.session import get_db
 from app.models.data import AccessRequest, DataSet, RequestStatus
@@ -37,6 +37,26 @@ router = APIRouter(tags=["Аудит и хранение"])
 Db: TypeAlias = Annotated[AsyncSession, Depends(get_db)]
 BACKUP_DIR = Path(__file__).resolve().parents[3] / "backups"
 DATA_ROOT = Path(__file__).resolve().parents[3]
+AUDIT_ACTION_LABELS = {
+    "data_created": "Создание набора данных",
+    "data_updated": "Изменение набора данных",
+    "data_viewed": "Просмотр данных",
+    "data_downloaded": "Скачивание данных",
+    "access_requested": "Запрос доступа",
+    "access_granted": "Предоставление доступа",
+    "access_rejected": "Отклонение запроса",
+    "access_expired": "Истечение доступа",
+    "data_archived": "Архивация данных",
+    "data_deleted": "Удаление данных",
+    "backup_created": "Создание резервной копии",
+    "backup_verified": "Проверка резервной копии",
+    "backup_restored": "Восстановление резервной копии",
+    "quality_checked": "Проверка качества",
+    "duplicate_confirmed": "Подтверждение дубликата",
+    "retention_updated": "Изменение правил хранения",
+    "user_created": "Создание пользователя",
+    "user_deleted": "Удаление пользователя",
+}
 
 
 @router.get("/audit", response_model=list[AuditEventResponse])
@@ -57,7 +77,14 @@ async def export_audit(
     writer = csv.writer(output)
     writer.writerow(["ID", "Действие", "Пользователь", "Набор данных", "Детали", "Время"])
     for event in events:
-        writer.writerow([event.id, event.action, event.actor_email, event.data_name or "", event.details, event.created_at.isoformat()])
+        writer.writerow([
+            event.id,
+            AUDIT_ACTION_LABELS.get(event.action, event.action),
+            event.actor_email,
+            event.data_name or "",
+            event.details,
+            event.created_at.isoformat(),
+        ])
     return StreamingResponse(
         io.BytesIO(output.getvalue().encode("utf-8-sig")),
         media_type="text/csv",
@@ -68,7 +95,7 @@ async def export_audit(
 @router.get("/statistics")
 async def statistics(
     db: Db,
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.AUDITOR))],
     days: int = Query(default=30, ge=1, le=3650),
 ) -> dict[str, object]:
     data_sets = list((await db.scalars(select(DataSet))).all())

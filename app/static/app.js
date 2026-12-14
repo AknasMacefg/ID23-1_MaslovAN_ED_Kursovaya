@@ -13,6 +13,91 @@ let myRequestRows = [];
 let ownerRequestRows = [];
 let userRows = [];
 
+function showToast(text, type = "success") {
+  const toast = document.createElement("div");
+  const toastTypes = {
+    success: { icon: "✓", label: "Успешно" },
+    error: { icon: "!", label: "Ошибка" },
+    warning: { icon: "!", label: "Внимание" },
+    info: { icon: "i", label: "Информация" },
+  };
+  const toastType = toastTypes[type] ? type : "info";
+  toast.className = `toast ${toastType}`;
+  toast.setAttribute("role", type === "error" ? "alert" : "status");
+  const icon = document.createElement("span");
+  icon.className = "toast-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.textContent = toastTypes[toastType].icon;
+  const content = document.createElement("div");
+  content.className = "toast-content";
+  const title = document.createElement("strong");
+  title.textContent = toastTypes[toastType].label;
+  const messageText = document.createElement("span");
+  messageText.textContent = text;
+  content.append(title, messageText);
+  const closeButton = document.createElement("button");
+  closeButton.className = "toast-close";
+  closeButton.type = "button";
+  closeButton.setAttribute("aria-label", "Закрыть уведомление");
+  closeButton.textContent = "×";
+  const progress = document.createElement("span");
+  progress.className = "toast-progress";
+  progress.setAttribute("aria-hidden", "true");
+  toast.append(icon, content, closeButton, progress);
+  const container = document.querySelector("#toast-container");
+  container.append(toast);
+  let timeout = window.setTimeout(() => dismissToast(toast), 6000);
+  closeButton.addEventListener("click", () => {
+    window.clearTimeout(timeout);
+    dismissToast(toast);
+  });
+}
+
+function dismissToast(toast) {
+  if (!toast.isConnected) return;
+  toast.classList.add("toast-leaving");
+  window.setTimeout(() => toast.remove(), 180);
+}
+
+function showActionDialog({ title, message: text, confirmText = "Продолжить", inputLabel, destructive = false }) {
+  const dialog = document.querySelector("#action-dialog");
+  const form = document.querySelector("#action-dialog-form");
+  const input = document.querySelector("#action-dialog-input");
+  const inputLabelElement = document.querySelector("#action-dialog-input-label");
+  document.querySelector("#action-dialog-title").textContent = title;
+  document.querySelector("#action-dialog-message").textContent = text;
+  document.querySelector("#action-dialog-confirm").textContent = confirmText;
+  document.querySelector("#action-dialog-confirm").classList.toggle("danger-button", destructive);
+  input.hidden = !inputLabel;
+  input.required = Boolean(inputLabel);
+  input.value = "";
+  input.setCustomValidity("");
+  inputLabelElement.hidden = !inputLabel;
+  inputLabelElement.textContent = inputLabel || "";
+
+  return new Promise((resolve) => {
+    const cancelButton = document.querySelector("#action-dialog-cancel");
+    cancelButton.onclick = () => dialog.close("cancel");
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      if (inputLabel && !input.value.trim()) {
+        input.setCustomValidity("Заполните это поле.");
+        input.reportValidity();
+        return;
+      }
+      input.setCustomValidity("");
+      dialog.close("confirm");
+    };
+    dialog.addEventListener("close", () => {
+      form.onsubmit = null;
+      cancelButton.onclick = null;
+      resolve(dialog.returnValue === "confirm" ? (inputLabel ? input.value.trim() : true) : null);
+    }, { once: true });
+    dialog.showModal();
+    if (inputLabel) input.focus();
+  });
+}
+
 function showMessage(text, success = false) {
   message.textContent = text;
   message.className = success ? "message success" : "message";
@@ -64,31 +149,59 @@ function roleName(role) {
   }[role] || role;
 }
 
+function classificationName(classification) {
+  return {
+    public: "Общедоступные",
+    internal: "Внутренние",
+    confidential: "Конфиденциальные",
+  }[classification] || "Не указана";
+}
+
+function requestStatusName(status) {
+  return {
+    pending: "На рассмотрении",
+    approved: "Одобрена",
+    rejected: "Отклонена",
+  }[status] || "Неизвестный статус";
+}
+
 function showDashboard(user) {
   currentUser = user;
   authView.hidden = true;
   dashboardView.hidden = false;
-  document.querySelector("#user-name").textContent = user.email.split("@")[0];
   document.querySelector("#account-role").textContent = roleName(user.role);
-  const privileged = user.role === "admin" || user.role === "data_owner";
-  document.querySelectorAll(".privileged").forEach((element) => {
-    element.hidden = element.dataset.panel === "users-panel" ? user.role !== "admin" : !privileged;
+  const panelRoles = {
+    "stats-panel": ["admin", "auditor"],
+    "owner-panel": ["admin", "data_owner"],
+    "users-panel": ["admin"],
+    "audit-panel": ["admin", "auditor"],
+    "steward-panel": ["admin", "data_steward"],
+    "storage-panel": ["admin", "storage_admin"],
+  };
+  document.querySelectorAll(".nav-button").forEach((button) => {
+    const allowedRoles = panelRoles[button.dataset.panel];
+    button.hidden = Boolean(allowedRoles && !allowedRoles.includes(user.role));
   });
-  document.querySelector("#users-panel").hidden = user.role !== "admin";
-  document.querySelector('[data-panel="audit-panel"]').hidden = !["admin", "auditor"].includes(user.role);
-  document.querySelector('[data-panel="steward-panel"]').hidden = !["admin", "data_steward"].includes(user.role);
-  document.querySelector('[data-panel="storage-panel"]').hidden = !["admin", "storage_admin"].includes(user.role);
-  if (user.role === "admin") document.querySelector('[data-panel="users-panel"]').hidden = false;
+  document.querySelectorAll(".panel").forEach((panel) => {
+    panel.hidden = panel.id !== "data-panel";
+  });
+  document.querySelectorAll(".nav-button").forEach((button) => {
+    button.classList.toggle("active", button.dataset.panel === "data-panel");
+  });
+  document.querySelector("#add-data-button").hidden = !["admin", "data_owner"].includes(user.role);
   document.querySelector("#storage-parameters-form").hidden = user.role !== "admin";
   document.querySelector("#inventory-scan-button").hidden = !["admin", "data_steward"].includes(user.role);
-  loadDashboard().catch((error) => alert(`Не удалось загрузить данные кабинета: ${error.message}`));
+  loadDashboard().catch((error) => showToast(`Не удалось загрузить данные кабинета: ${error.message}`, "error"));
 }
 
 async function loadDashboard() {
+  const mayViewStatistics = ["admin", "auditor"].includes(currentUser.role);
   const [data, requests, statistics] = await Promise.all([
     request("/api/v1/data", { headers: authHeaders() }),
     request("/api/v1/data/requests/mine", { headers: authHeaders() }),
-    request("/api/v1/statistics", { headers: authHeaders() }),
+    mayViewStatistics
+      ? request("/api/v1/statistics", { headers: authHeaders() })
+      : Promise.resolve(null),
   ]);
   document.querySelector("#data-count").textContent = data.filter((item) => item.has_access).length;
   document.querySelector("#request-count").textContent = requests.length;
@@ -96,7 +209,7 @@ async function loadDashboard() {
   myRequestRows = requests;
   renderData(dataRows);
   renderRequests(myRequestRows);
-  renderStatistics(statistics);
+  if (statistics) renderStatistics(statistics);
   if (currentUser.role === "admin" || currentUser.role === "data_owner") await renderOwnerRequests();
   if (currentUser.role === "admin") await renderUsers();
   if (["admin", "auditor"].includes(currentUser.role)) await renderAudit();
@@ -110,24 +223,33 @@ function renderData(data) {
     <tr class="data-row" data-type="${escapeHtml(item.data_type)}" data-owner="${item.owner_id}" data-size="${item.size_bytes || 0}"
       data-created="${item.created_at || ""}" data-access="${item.last_accessed_at || ""}">
       <td><strong>${escapeHtml(item.name)}</strong><br><span class="panel-note">${item.has_access ? escapeHtml(item.description || "Описание отсутствует") : "Запросите доступ к содержимому."}</span></td>
-      <td>Пользователь #${item.owner_id}</td><td>${escapeHtml(item.data_type)}</td><td>${formatBytes(item.size_bytes)}</td>
+      <td>${escapeHtml(item.owner_display_name || "—")}</td><td>${escapeHtml(item.data_type)}</td><td>${formatBytes(item.size_bytes)}</td>
       <td>${formatDate(item.source_created_at)}</td><td>${formatDate(item.created_at)}</td><td>${formatDate(item.modified_at)}</td>
       <td>${formatDate(item.last_accessed_at)}</td>
       <td class="checksum" title="${escapeHtml(item.checksum_sha256 || "")}">${escapeHtml(item.checksum_sha256 || "—")}</td>
       <td><div class="card-actions">${item.has_access
         ? `<button class="secondary-button view-data" data-id="${item.id}">Открыть</button><button class="secondary-button download-data" data-id="${item.id}" data-file-name="${escapeHtml(item.file_name || "")}">Скачать</button>`
-        : `<button class="secondary-button request-access" data-id="${item.id}">Запросить доступ</button>`}${(currentUser.role === "admin" || item.owner_id === currentUser.id) ? `<button class="secondary-button edit-data" data-id="${item.id}">Изменить</button><button class="secondary-button delete-data" data-id="${item.id}">Удалить</button>` : ""}</div></td>
+        : myRequestRows.some((requestItem) => requestItem.data_id === item.id && requestItem.status === "pending")
+          ? `<span class="request-status pending">Заявка отправлена</span>`
+          : `<button class="secondary-button request-access" data-id="${item.id}">Запросить доступ</button>`}${(currentUser.role === "admin" || item.owner_id === currentUser.id) ? `<button class="secondary-button edit-data" data-id="${item.id}">Изменить</button><button class="secondary-button delete-data" data-id="${item.id}">Удалить</button>` : ""}</div></td>
     </tr>`).join("") : '<tr><td colspan="10" class="panel-note">Данных пока нет.</td></tr>';
   list.querySelectorAll(".request-access").forEach((button) => button.addEventListener("click", () => openRequestForm(button.dataset.id)));
   list.querySelectorAll(".view-data").forEach((button) => button.addEventListener("click", () => viewData(button.dataset.id)));
   list.querySelectorAll(".download-data").forEach((button) => button.addEventListener("click", () => downloadData(button.dataset.id, button.dataset.fileName)));
   list.querySelectorAll(".edit-data").forEach((button) => button.addEventListener("click", () => editData(button.dataset.id, data)));
   list.querySelectorAll(".delete-data").forEach((button) => button.addEventListener("click", async () => {
-    if (!confirm("Удалить этот набор данных?")) return;
+    const confirmed = await showActionDialog({
+      title: "Удалить набор данных?",
+      message: "Связанные заявки будут удалены. Это действие нельзя отменить.",
+      confirmText: "Удалить",
+      destructive: true,
+    });
+    if (!confirmed) return;
     try {
       await request(`/api/v1/data/${button.dataset.id}`, { method: "DELETE", headers: authHeaders() });
       await loadDashboard();
-    } catch (error) { alert(error.message); }
+      showToast("Набор данных удалён.");
+    } catch (error) { showToast(error.message, "error"); }
   }));
   applyTableControls("data-list");
 }
@@ -256,6 +378,8 @@ function drawLineChart(canvas, series, key, unit) {
 async function addData() {
   document.querySelector("#data-form").reset();
   document.querySelector("#data-id").value = "";
+  updateFileAccept();
+  validateDataFile();
   document.querySelector("#data-form-title").textContent = "Добавить данные";
   document.querySelector("#data-form-panel").hidden = false;
 }
@@ -268,17 +392,66 @@ async function editData(dataId, data) {
   document.querySelector("#data-description").value = item.description || "";
   document.querySelector("#data-content").value = "";
   document.querySelector("#data-file").value = "";
+  updateFileAccept();
+  validateDataFile();
   document.querySelector("#data-form-title").textContent = "Изменить данные";
   document.querySelector("#data-form-panel").hidden = false;
 }
 
+const dataTypeExtensions = {
+  csv: [".csv"],
+  json: [".json"],
+  excel: [".xls", ".xlsx"],
+  word: [".doc", ".docx"],
+  text: [".txt"],
+};
+const MAX_UPLOAD_BYTES = 1024 ** 3;
+
+function validateDataFile() {
+  const fileInput = document.querySelector("#data-file");
+  const selectedFile = fileInput.files[0];
+  const dataType = document.querySelector("#data-type").value;
+  const allowedExtensions = dataTypeExtensions[dataType];
+  const fileExtension = selectedFile?.name.match(/\.[^.]+$/)?.[0].toLowerCase();
+  const error = document.querySelector("#data-file-error");
+  let errorMessage = "";
+  if (selectedFile?.size > MAX_UPLOAD_BYTES) {
+    errorMessage = "Размер файла превышает максимально допустимый 1 ГБ (1 073 741 824 байта).";
+  } else if (selectedFile && allowedExtensions && !allowedExtensions.includes(fileExtension)) {
+    errorMessage = `Для типа «${dataType}» выберите файл с расширением: ${allowedExtensions.join(", ")}.`;
+  }
+  const isInvalid = Boolean(errorMessage);
+  error.textContent = errorMessage;
+  error.hidden = !isInvalid;
+  fileInput.setCustomValidity(isInvalid ? error.textContent : "");
+  return !isInvalid;
+}
+
+function updateFileAccept() {
+  const type = document.querySelector("#data-type").value;
+  const allowedExtensions = dataTypeExtensions[type];
+  document.querySelector("#data-file").accept = allowedExtensions
+    ? allowedExtensions.join(",")
+    : "";
+}
+
+document.querySelector("#data-type").addEventListener("change", () => {
+  updateFileAccept();
+  validateDataFile();
+});
+document.querySelector("#data-file").addEventListener("change", validateDataFile);
+
 function renderRequests(requests) {
   document.querySelector("#my-requests").innerHTML = requests.length ? requests.map((item) =>
-    `<article class="data-card" data-status="${item.status}" data-created="${item.created_at}"><div><h3>${escapeHtml(item.data_name || `Данные #${item.data_id}`)}</h3><p><span class="data-type">${escapeHtml(item.data_type || "other")}</span> · ${escapeHtml(item.reason)}<br>Подана: ${formatDate(item.created_at)} · Решение: ${formatDate(item.responded_at)}${item.responded_by_email ? ` (${escapeHtml(item.responded_by_email)})` : ""} · Первый доступ: ${formatDate(item.first_accessed_at)}</p></div><span class="request-status ${item.status}">${item.status === "approved" ? "Одобрена" : item.status === "rejected" ? "Отклонена" : "На рассмотрении"}</span></article>`
+    `<article class="data-card" data-status="${item.status}" data-created="${item.created_at}"><div><h3>${escapeHtml(item.data_name || `Данные #${item.data_id}`)}</h3><p><span class="data-type">${escapeHtml(item.data_type || "other")}</span> · ${escapeHtml(item.reason)}<br>Срок: ${item.status === "approved" && item.access_until ? `до ${formatDate(item.access_until)}` : `${item.requested_duration_minutes} мин. после одобрения`} · Подана: ${formatDate(item.created_at)} · Решение: ${formatDate(item.responded_at)}${item.responded_by_email ? ` (${escapeHtml(item.responded_by_email)})` : ""} · Первый доступ: ${formatDate(item.first_accessed_at)}</p></div><span class="request-status ${item.status}">${requestStatusName(item.status)}</span></article>`
   ).join("") : '<p class="panel-note">Вы ещё не отправляли заявки.</p>';
 }
 
 function openRequestForm(dataId) {
+  if (myRequestRows.some((item) => item.data_id === Number(dataId) && item.status === "pending")) {
+    showToast("Заявка по этому набору уже находится на рассмотрении.", "warning");
+    return;
+  }
   document.querySelector("#request-data-id").value = dataId;
   document.querySelector("#request-form").reset();
   document.querySelector("#request-data-id").value = dataId;
@@ -299,7 +472,7 @@ async function viewData(dataId) {
       if (!fileResponse.ok) throw new Error("Не удалось прочитать файл. Проверьте доступ и повторите попытку.");
       document.querySelector("#data-view-content").textContent = await fileResponse.text();
     }
-  } catch (error) { alert(error.message); }
+  } catch (error) { showToast(error.message, "error"); }
 }
 
 async function downloadData(dataId, fileName = "") {
@@ -317,36 +490,43 @@ async function downloadData(dataId, fileName = "") {
     link.download = serverName || fileName || `data-${dataId}.txt`;
     link.click();
     URL.revokeObjectURL(link.href);
-  } catch (error) { alert(error.message); }
+  } catch (error) { showToast(error.message, "error"); }
 }
 
 async function renderOwnerRequests() {
   ownerRequestRows = await request("/api/v1/data/requests/owner", { headers: authHeaders() });
-  document.querySelector("#owner-requests").innerHTML = ownerRequestRows.length ? ownerRequestRows.map((item) =>
-    `<article class="data-card" data-status="${item.status}" data-created="${item.created_at}"><div><h3>${escapeHtml(item.data_name)} — ${escapeHtml(item.user_email)}</h3><p><span class="data-type">${escapeHtml(item.data_type || "other")}</span> · ${escapeHtml(item.reason)}<br>до ${formatDate(item.access_until)} · подана ${formatDate(item.created_at)} · решена ${formatDate(item.responded_at)}${item.responded_by_email ? ` пользователем ${escapeHtml(item.responded_by_email)}` : ""}</p></div><div class="card-actions">${item.status === "pending" ? `<button class="secondary-button approve-request" data-id="${item.id}">Принять</button><button class="secondary-button reject-request" data-id="${item.id}">Отклонить</button>` : `<span class="request-status ${item.status}">${item.status}</span>`}</div></article>`
-  ).join("") : '<p class="panel-note">Новых заявок нет.</p>';
+  document.querySelector("#owner-requests").innerHTML = ownerRequestRows.length ? ownerRequestRows.map((item) => {
+    const uploader = item.data_owner_email?.split("@")[0] || "—";
+    return `<article class="data-card" data-status="${item.status}" data-created="${item.created_at}"><div><h3>${escapeHtml(item.data_name)}</h3><p>Заявитель: ${escapeHtml(item.user_email)} <span class="role-badge">${escapeHtml(roleName(item.user_role || "user"))}</span><br>Загрузил: ${escapeHtml(uploader)}<br><span class="data-type">${escapeHtml(item.data_type || "other")}</span> · ${escapeHtml(item.reason)}<br>${item.status === "approved" && item.access_until ? `Доступ до ${formatDate(item.access_until)}` : `Срок: ${item.requested_duration_minutes} мин. после одобрения`} · подана ${formatDate(item.created_at)} · решена ${formatDate(item.responded_at)}${item.responded_by_email ? ` пользователем ${escapeHtml(item.responded_by_email)}` : ""}</p></div><div class="card-actions">${item.status === "pending" ? `<button class="secondary-button approve-request" data-id="${item.id}">Одобрить</button><button class="secondary-button reject-request" data-id="${item.id}">Отклонить</button>` : `<span class="request-status ${item.status}">${requestStatusName(item.status)}</span>`}</div></article>`;
+  }).join("") : '<p class="panel-note">Новых заявок нет.</p>';
   document.querySelectorAll(".approve-request").forEach((button) => button.addEventListener("click", async () => {
     try { await request(`/api/v1/data/requests/${button.dataset.id}/approve`, { method: "POST", headers: authHeaders() }); await loadDashboard(); }
-    catch (error) { alert(error.message); }
+    catch (error) { showToast(error.message, "error"); }
   }));
   document.querySelectorAll(".reject-request").forEach((button) => button.addEventListener("click", async () => {
-    const reason = prompt("Причина отказа:");
+    const reason = await showActionDialog({
+      title: "Отклонить заявку",
+      message: "Укажите причину отказа, она будет показана заявителю.",
+      inputLabel: "Причина отказа",
+      confirmText: "Отклонить",
+      destructive: true,
+    });
     if (!reason) return;
     try { await request(`/api/v1/data/requests/${button.dataset.id}/reject?rejection_reason=${encodeURIComponent(reason)}`, { method: "POST", headers: authHeaders() }); await loadDashboard(); }
-    catch (error) { alert(error.message); }
+    catch (error) { showToast(error.message, "error"); }
   }));
 }
 
 async function renderUsers() {
   userRows = await request("/api/v1/users", { headers: authHeaders() });
   document.querySelector("#users-list").innerHTML = userRows.map((user) =>
-    `<article class="data-card" data-status="${user.is_active ? "active" : "blocked"}" data-role="${user.role}"><div><h3>${escapeHtml(user.email)}</h3><p>${user.is_active ? "Активен" : "Заблокирован"} · ${roleName(user.role)}</p></div><div class="card-actions"><select class="role-select" data-id="${user.id}"><option value="user" ${user.role === "user" ? "selected" : ""}>Пользователь</option><option value="data_owner" ${user.role === "data_owner" ? "selected" : ""}>Владелец данных</option><option value="auditor" ${user.role === "auditor" ? "selected" : ""}>Аудитор</option><option value="data_steward" ${user.role === "data_steward" ? "selected" : ""}>Специалист по управлению данными</option><option value="storage_admin" ${user.role === "storage_admin" ? "selected" : ""}>Администратор хранилища</option><option value="admin" ${user.role === "admin" ? "selected" : ""}>Администратор</option></select><button class="secondary-button status-button" data-id="${user.id}" data-active="${user.is_active}">${user.is_active ? "Заблокировать" : "Разблокировать"}</button></div></article>`
+    `<article class="data-card" data-status="${user.is_active ? "active" : "blocked"}" data-role="${user.role}"><div><h3>${escapeHtml(user.email)}</h3><p>${user.is_active ? "Активен" : "Заблокирован"} · ${roleName(user.role)}</p></div><div class="card-actions"><select class="role-select" data-id="${user.id}" aria-label="Роль пользователя ${escapeHtml(user.email)}" ${user.id === currentUser.id ? "disabled" : ""}><option value="user" ${user.role === "user" ? "selected" : ""}>Пользователь</option><option value="data_owner" ${user.role === "data_owner" ? "selected" : ""}>Владелец данных</option><option value="auditor" ${user.role === "auditor" ? "selected" : ""}>Аудитор</option><option value="data_steward" ${user.role === "data_steward" ? "selected" : ""}>Специалист по управлению данными</option><option value="storage_admin" ${user.role === "storage_admin" ? "selected" : ""}>Администратор хранилища</option><option value="admin" ${user.role === "admin" ? "selected" : ""}>Администратор</option></select><button class="secondary-button status-button" data-id="${user.id}" data-active="${user.is_active}" ${user.id === currentUser.id ? "disabled" : ""}>${user.is_active ? "Заблокировать" : "Разблокировать"}</button>${user.id === currentUser.id ? "" : `<button class="secondary-button delete-user-button" data-id="${user.id}">Удалить</button>`}</div></article>`
   ).join("");
   document.querySelectorAll(".role-select").forEach((select) => select.addEventListener("change", async () => {
     try {
       await request(`/api/v1/users/${select.dataset.id}/role`, { method: "PATCH", headers: authHeaders(), body: JSON.stringify({ role: select.value }) });
     } catch (error) {
-      alert(error.message);
+      showToast(error.message, "error");
       await renderUsers();
     }
   }));
@@ -354,18 +534,92 @@ async function renderUsers() {
     try {
       await request(`/api/v1/users/${button.dataset.id}/status?is_active=${button.dataset.active !== "true"}`, { method: "PATCH", headers: authHeaders() });
       await renderUsers();
-    } catch (error) { alert(error.message); }
+    } catch (error) { showToast(error.message, "error"); }
   }));
+  document.querySelectorAll(".delete-user-button").forEach((button) => button.addEventListener("click", async () => {
+    const target = userRows.find((user) => String(user.id) === button.dataset.id);
+    if (!target) return;
+    const confirmed = await showActionDialog({
+      title: "Удалить пользователя?",
+      message: `Учётная запись ${target.email} будет удалена. Наборы данных и резервные копии пользователя должны быть обработаны заранее.`,
+      confirmText: "Удалить",
+      destructive: true,
+    });
+    if (!confirmed) return;
+    try {
+      await request(`/api/v1/users/${target.id}`, { method: "DELETE", headers: authHeaders() });
+      await renderUsers();
+      showToast("Пользователь удалён.");
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  }));
+  applyTableControls("users-list");
 }
+
+document.querySelector("#add-user-button").addEventListener("click", () => {
+  document.querySelector("#user-create-form").reset();
+  document.querySelector("#user-create-panel").hidden = false;
+});
+
+document.querySelector("#user-create-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submitButton = form.querySelector('button[type="submit"]');
+  submitButton.disabled = true;
+  try {
+    await request("/api/v1/users", {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({
+        email: document.querySelector("#new-user-email").value,
+        password: document.querySelector("#new-user-password").value,
+        role: document.querySelector("#new-user-role").value,
+      }),
+    });
+    document.querySelector("#user-create-panel").hidden = true;
+    await renderUsers();
+    showToast("Пользователь создан.");
+  } catch (error) {
+    showToast(error.message, "error");
+  } finally {
+    submitButton.disabled = false;
+  }
+});
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]);
 }
 
+const auditActionLabels = {
+  data_created: "Создание набора данных",
+  data_updated: "Изменение набора данных",
+  data_viewed: "Просмотр данных",
+  data_downloaded: "Скачивание данных",
+  access_requested: "Запрос доступа",
+  access_granted: "Предоставление доступа",
+  access_rejected: "Отклонение запроса",
+  access_expired: "Истечение доступа",
+  data_archived: "Архивация данных",
+  data_deleted: "Удаление данных",
+  backup_created: "Создание резервной копии",
+  backup_verified: "Проверка резервной копии",
+  backup_restored: "Восстановление резервной копии",
+  quality_checked: "Проверка качества",
+  duplicate_confirmed: "Подтверждение дубликата",
+  retention_updated: "Изменение правил хранения",
+  user_created: "Создание пользователя",
+  user_deleted: "Удаление пользователя",
+};
+
+function auditActionName(action) {
+  return auditActionLabels[action] || action;
+}
+
 async function renderAudit() {
   const events = await request("/api/v1/audit", { headers: authHeaders() });
   document.querySelector("#audit-list").innerHTML = events.length ? events.map((event) =>
-    `<article class="data-card" data-action="${event.action}"><div><h3>${escapeHtml(event.action)}</h3><p>${escapeHtml(event.actor_email)} · ${escapeHtml(event.data_name || "Системное действие")}<br>${escapeHtml(event.details)}</p></div><time>${new Date(event.created_at).toLocaleString("ru-RU")}</time></article>`
+    `<article class="data-card" data-action="${event.action}"><div><h3>${escapeHtml(auditActionName(event.action))}</h3><p>${escapeHtml(event.actor_email)} · ${escapeHtml(event.data_name || "Системное действие")}<br>${escapeHtml(event.details)}</p></div><time>${new Date(event.created_at).toLocaleString("ru-RU")}</time></article>`
   ).join("") : '<p class="panel-note">Событий пока нет.</p>';
   const ecology = await request("/api/v1/audit/ecology", { headers: authHeaders() });
   document.querySelector("#ecology-storage").textContent = formatBytes(ecology.data_bytes);
@@ -380,23 +634,34 @@ async function renderAudit() {
 async function renderSteward() {
   const data = await request("/api/v1/data", { headers: authHeaders() });
   document.querySelector("#steward-list").innerHTML = data.length ? data.map((item) =>
-    `<article class="data-card" data-classification="${item.classification || "internal"}"><div><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.classification || "internal")} · Хранение: ${item.retention_days || "не задано"} дн. · Архив: ${item.archive_after_days || "не задано"} дн.</p></div><div class="card-actions"><button class="secondary-button retention-button" data-id="${item.id}">Правила хранения</button><button class="secondary-button quality-button" data-id="${item.id}">Проверка качества</button><button class="secondary-button archive-button" data-id="${item.id}">В архив</button></div></article>`
+    `<article class="data-card" data-classification="${item.classification || "internal"}"><div><h3>${escapeHtml(item.name)}</h3><p>${classificationName(item.classification)} · Хранение: ${item.retention_days || "не задано"} дн. · Архив: ${item.archive_after_days || "не задано"} дн.</p></div><div class="card-actions"><button class="secondary-button retention-button" data-id="${item.id}">Правила хранения</button><button class="secondary-button quality-button" data-id="${item.id}">Проверка качества</button><button class="secondary-button archive-button" data-id="${item.id}">В архив</button></div></article>`
   ).join("") : '<p class="panel-note">Наборов данных нет.</p>';
   document.querySelectorAll(".retention-button").forEach((button) => button.addEventListener("click", () => openRetention(button.dataset.id, data)));
   document.querySelectorAll(".quality-button").forEach((button) => button.addEventListener("click", async () => {
-    const result = prompt("Результат проверки качества:");
+    const result = await showActionDialog({
+      title: "Результат проверки качества",
+      message: "Добавьте краткое описание результата проверки.",
+      inputLabel: "Результат проверки",
+      confirmText: "Сохранить",
+    });
     if (!result) return;
-    const duplicate = confirm("Подтвердить выявленный дубль?");
+    const duplicate = Boolean(await showActionDialog({
+      title: "Подтверждение дубликата",
+      message: "Отметить набор данных как подтверждённый дубликат?",
+      confirmText: "Подтвердить",
+    }));
     try {
       await request(`/api/v1/data/${button.dataset.id}/quality-check`, { method: "POST", headers: authHeaders(), body: JSON.stringify({ duplicate_confirmed: duplicate, result }) });
       await renderSteward();
-    } catch (error) { alert(error.message); }
+      showToast("Результат проверки сохранён.");
+    } catch (error) { showToast(error.message, "error"); }
   }));
   document.querySelectorAll(".archive-button").forEach((button) => button.addEventListener("click", async () => {
     try {
       await request(`/api/v1/data/${button.dataset.id}/archive`, { method: "POST", headers: authHeaders() });
       await renderSteward();
-    } catch (error) { alert(error.message); }
+      showToast("Набор данных архивирован.");
+    } catch (error) { showToast(error.message, "error"); }
   }));
   await renderRedundancy();
 }
@@ -445,11 +710,17 @@ async function renderStorage() {
     `<article class="data-card"><div><h3>${escapeHtml(backup.file_name)}</h3><p>${backup.backup_type} · ${backup.status} · ${(backup.size_bytes / 1024).toFixed(1)} КБ<br><small>${escapeHtml(backup.checksum)}</small></p></div><div class="card-actions"><button class="secondary-button verify-backup" data-id="${backup.id}">Проверить целостность</button><button class="secondary-button restore-backup" data-id="${backup.id}">Восстановить</button></div></article>`
   ).join("") : '<p class="panel-note">Резервных копий пока нет.</p>';
   document.querySelectorAll(".verify-backup").forEach((button) => button.addEventListener("click", async () => {
-    try { await request(`/api/v1/backups/${button.dataset.id}/verify`, { method: "POST", headers: authHeaders() }); await renderStorage(); } catch (error) { alert(error.message); }
+    try { await request(`/api/v1/backups/${button.dataset.id}/verify`, { method: "POST", headers: authHeaders() }); await renderStorage(); showToast("Резервная копия проверена."); } catch (error) { showToast(error.message, "error"); }
   }));
   document.querySelectorAll(".restore-backup").forEach((button) => button.addEventListener("click", async () => {
-    if (!confirm("Восстановить данные из выбранной копии?")) return;
-    try { await request(`/api/v1/backups/${button.dataset.id}/restore`, { method: "POST", headers: authHeaders() }); await renderStorage(); } catch (error) { alert(error.message); }
+    const confirmed = await showActionDialog({
+      title: "Восстановить данные?",
+      message: "Текущие данные будут заменены содержимым выбранной резервной копии.",
+      confirmText: "Восстановить",
+      destructive: true,
+    });
+    if (!confirmed) return;
+    try { await request(`/api/v1/backups/${button.dataset.id}/restore`, { method: "POST", headers: authHeaders() }); await renderStorage(); showToast("Данные восстановлены."); } catch (error) { showToast(error.message, "error"); }
   }));
   const ecology = await request("/api/v1/audit/ecology", { headers: authHeaders() });
   document.querySelector("#storage-summary").innerHTML = [
@@ -464,11 +735,17 @@ async function renderStorage() {
   document.querySelector("#storage-source").value = parameters.source || "";
   const data = await request("/api/v1/data", { headers: authHeaders() });
   document.querySelector("#storage-delete-list").innerHTML = data.length ? data.map((item) =>
-    `<article class="data-card"><div><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.classification || "internal")} · ${item.is_archived ? "Архивировано" : "Не архивировано"}</p></div><button class="secondary-button confirmed-delete" data-id="${item.id}">Подтвердить безопасное удаление</button></article>`
+    `<article class="data-card"><div><h3>${escapeHtml(item.name)}</h3><p>${classificationName(item.classification)} · ${item.is_archived ? "Архивировано" : "Не архивировано"}</p></div><button class="secondary-button confirmed-delete" data-id="${item.id}">Подтвердить безопасное удаление</button></article>`
   ).join("") : '<p class="panel-note">Наборов данных нет.</p>';
   document.querySelectorAll(".confirmed-delete").forEach((button) => button.addEventListener("click", async () => {
-    if (!confirm("Подтвердить безопасное удаление без возможности восстановления?")) return;
-    try { await request(`/api/v1/data/${button.dataset.id}/delete-confirm`, { method: "POST", headers: authHeaders() }); await renderStorage(); await loadDashboard(); } catch (error) { alert(error.message); }
+    const confirmed = await showActionDialog({
+      title: "Подтвердить удаление?",
+      message: "Набор данных и связанный файл будут удалены без возможности восстановления.",
+      confirmText: "Удалить окончательно",
+      destructive: true,
+    });
+    if (!confirmed) return;
+    try { await request(`/api/v1/data/${button.dataset.id}/delete-confirm`, { method: "POST", headers: authHeaders() }); await renderStorage(); await loadDashboard(); showToast("Данные удалены."); } catch (error) { showToast(error.message, "error"); }
   }));
 }
 
@@ -478,7 +755,7 @@ document.querySelector("#data-view-download").addEventListener("click", () => do
 ));
 document.querySelector("#analyze-data-button").addEventListener("click", async () => {
   try { await renderRedundancy(); }
-  catch (error) { alert(`Не удалось проанализировать каталог: ${error.message}`); }
+  catch (error) { showToast(`Не удалось проанализировать каталог: ${error.message}`, "error"); }
 });
 document.querySelector("#inventory-scan-button").addEventListener("click", async () => {
   try {
@@ -486,9 +763,9 @@ document.querySelector("#inventory-scan-button").addEventListener("click", async
       method: "POST",
       headers: authHeaders(),
     });
-    alert(`Инвентаризация завершена: найдено ${result.source_files_seen}, добавлено ${result.added}, обновлено ${result.updated}, без изменений ${result.unchanged}.`);
+    showToast(`Инвентаризация завершена: найдено ${result.source_files_seen}, добавлено ${result.added}, обновлено ${result.updated}, без изменений ${result.unchanged}.`);
     await loadDashboard();
-  } catch (error) { alert(error.message); }
+  } catch (error) { showToast(error.message, "error"); }
 });
 document.querySelector("#storage-parameters-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -504,8 +781,8 @@ document.querySelector("#storage-parameters-form").addEventListener("submit", as
     });
     await renderStorage();
     if (["admin", "auditor"].includes(currentUser.role)) await renderAudit();
-    alert("Параметры расчёта сохранены.");
-  } catch (error) { alert(error.message); }
+    showToast("Параметры расчёта сохранены.");
+  } catch (error) { showToast(error.message, "error"); }
 });
 document.querySelector("#audit-export-button").addEventListener("click", async () => {
   try {
@@ -517,7 +794,7 @@ document.querySelector("#audit-export-button").addEventListener("click", async (
     link.download = "audit-report.csv";
     link.click();
     URL.revokeObjectURL(link.href);
-  } catch (error) { alert(error.message); }
+  } catch (error) { showToast(error.message, "error"); }
 });
 document.querySelector("#ecology-export-button").addEventListener("click", async () => {
   try {
@@ -529,7 +806,7 @@ document.querySelector("#ecology-export-button").addEventListener("click", async
     link.download = "storage-report.csv";
     link.click();
     URL.revokeObjectURL(link.href);
-  } catch (error) { alert(error.message); }
+  } catch (error) { showToast(error.message, "error"); }
 });
 document.querySelector("#retention-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -546,7 +823,7 @@ document.querySelector("#retention-form").addEventListener("submit", async (even
     });
     document.querySelector("#retention-panel").hidden = true;
     await renderSteward();
-  } catch (error) { alert(error.message); }
+  } catch (error) { showToast(error.message, "error"); }
 });
 document.querySelector("#full-backup-button").addEventListener("click", async () => {
   await createBackup("full");
@@ -557,15 +834,16 @@ document.querySelector("#incremental-backup-button").addEventListener("click", a
 document.querySelector("#lifecycle-button").addEventListener("click", async () => {
   try {
     const result = await request("/api/v1/lifecycle/process", { method: "POST", headers: authHeaders() });
-    alert(`Жизненный цикл выполнен: архивировано ${result.archived}, срок хранения истёк у ${result.retention_expired}`);
+    showToast(`Жизненный цикл выполнен: архивировано ${result.archived}, срок хранения истёк у ${result.retention_expired}.`);
     await renderStorage();
-  } catch (error) { alert(error.message); }
+  } catch (error) { showToast(error.message, "error"); }
 });
 async function createBackup(backupType) {
   try {
     await request(`/api/v1/backups?backup_type=${backupType}`, { method: "POST", headers: authHeaders() });
     await renderStorage();
-  } catch (error) { alert(error.message); }
+    showToast(backupType === "full" ? "Полная резервная копия создана." : "Инкрементальная резервная копия создана.");
+  } catch (error) { showToast(error.message, "error"); }
 }
 
 authForm.addEventListener("submit", async (event) => {
@@ -593,20 +871,35 @@ document.querySelectorAll(".nav-button").forEach((button) => button.addEventList
   if (button.dataset.panel === "stats-panel") {
     request("/api/v1/statistics", { headers: authHeaders() })
       .then(renderStatistics)
-      .catch((error) => alert(`Не удалось загрузить статистику: ${error.message}`));
+    .catch((error) => showToast(`Не удалось загрузить статистику: ${error.message}`, "error"));
   }
 }));
+document.querySelector("#refresh-button").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.classList.add("is-refreshing");
+  try {
+    await loadDashboard();
+    showToast("Данные обновлены.");
+  } catch (error) {
+    showToast(`Не удалось обновить данные: ${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+    button.classList.remove("is-refreshing");
+  }
+});
 document.querySelector("#profile-button").addEventListener("click", () => { document.querySelector("#profile-email").value = currentUser.email; document.querySelector("#profile-panel").hidden = false; });
 document.querySelector("#about-button").addEventListener("click", () => { document.querySelector("#about-panel").hidden = false; });
 document.querySelectorAll(".modal-close").forEach((button) => button.addEventListener("click", () => { document.querySelector(`#${button.dataset.close}`).hidden = true; }));
 document.querySelector("#profile-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const password = document.querySelector("#profile-password").value;
-  try { showDashboard(await request("/api/v1/profile", { method: "PATCH", headers: authHeaders(), body: JSON.stringify({ email: document.querySelector("#profile-email").value, password: password || null }) })); document.querySelector("#profile-panel").hidden = true; } catch (error) { alert(error.message); }
+  try { showDashboard(await request("/api/v1/profile", { method: "PATCH", headers: authHeaders(), body: JSON.stringify({ email: document.querySelector("#profile-email").value, password: password || null }) })); document.querySelector("#profile-panel").hidden = true; showToast("Профиль обновлён."); } catch (error) { showToast(error.message, "error"); }
 });
 document.querySelector("#add-data-button").addEventListener("click", addData);
 document.querySelector("#data-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!validateDataFile()) return;
   const formData = new FormData();
   formData.append("name", document.querySelector("#data-name").value);
   formData.append("data_type", document.querySelector("#data-type").value);
@@ -624,20 +917,24 @@ document.querySelector("#data-form").addEventListener("submit", async (event) =>
     });
     document.querySelector("#data-form-panel").hidden = true;
     await loadDashboard();
-  } catch (error) { alert(error.message); }
+    showToast(dataId ? "Набор данных обновлён." : "Набор данных добавлен.");
+  } catch (error) { showToast(error.message, "error"); }
 });
 document.querySelector("#request-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const minutes = Number(document.querySelector("#request-duration").value);
-  const accessUntil = new Date(Date.now() + minutes * 60 * 1000).toISOString();
+  const requestedDurationMinutes = Number(document.querySelector("#request-duration").value);
   try {
     await request(`/api/v1/data/${document.querySelector("#request-data-id").value}/requests`, {
       method: "POST", headers: authHeaders(),
-      body: JSON.stringify({ reason: document.querySelector("#request-reason").value, access_until: accessUntil }),
+      body: JSON.stringify({
+        reason: document.querySelector("#request-reason").value,
+        requested_duration_minutes: requestedDurationMinutes,
+      }),
     });
     document.querySelector("#request-panel").hidden = true;
     await loadDashboard();
-  } catch (error) { alert(error.message); }
+    showToast("Заявка отправлена.");
+  } catch (error) { showToast(error.message, "error"); }
 });
 function applyTableControls(target) {
   const search = (document.querySelector(`.table-search[data-target="${target}"]`)?.value || "").toLowerCase();
@@ -681,4 +978,17 @@ async function restoreSession() {
     else showMessage(`Не удалось восстановить сессию: ${error.message}`);
   }
 }
+
+function clearSensitiveQueryParams() {
+  const url = new URL(window.location.href);
+  const sensitiveKeys = ["email", "password"];
+  const hasSensitive = sensitiveKeys.some((key) => url.searchParams.has(key));
+  if (!hasSensitive) return;
+
+  sensitiveKeys.forEach((key) => url.searchParams.delete(key));
+  const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+  window.history.replaceState({}, "", nextUrl);
+}
+
+clearSensitiveQueryParams();
 restoreSession();

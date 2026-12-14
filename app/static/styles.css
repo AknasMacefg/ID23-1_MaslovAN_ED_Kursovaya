@@ -66,6 +66,9 @@ input:focus { border-color: var(--teal); box-shadow: 0 0 0 3px #18a9991c; }
 .dashboard-subtitle { margin: 13px 0 0; color: var(--muted); }
 .secondary-button { padding: 11px 17px; border: 1px solid var(--line); border-radius: 7px; color: var(--navy); background: white; cursor: pointer; font: 600 12px "DM Sans", sans-serif; }
 .secondary-button:hover { border-color: var(--teal); color: var(--teal-dark); }
+.secondary-button:disabled, .role-select:disabled { cursor: not-allowed; opacity: .55; }
+.danger-button { color: white; background: #a33e36; }
+.danger-button:hover { background: #862f29; }
 .secondary-button span { margin-left: 12px; color: var(--teal); }
 .dashboard-actions, .card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .dashboard-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 40px; border-bottom: 1px solid var(--line); }
@@ -91,6 +94,7 @@ select { min-height: 43px; outline: 0; cursor: pointer; }
 select:focus { border-color: var(--teal); box-shadow: 0 0 0 3px #18a9991c; }
 input[type="file"] { padding: 9px; background: #fcfdfd; cursor: pointer; }
 .form-hint { display: block; margin-top: 6px; color: var(--muted); font-size: 11px; }
+.form-error { display: block; margin-top: 6px; color: #b34d43; font-size: 11px; }
 .wide-modal { width: min(760px, 100%); }
 .data-preview { max-height: 380px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 18px 0; padding: 15px; border: 1px solid var(--line); border-radius: 8px; background: #f7fafb; color: var(--ink); font: 12px/1.6 "DM Sans", sans-serif; }
 textarea { width: 100%; min-height: 90px; resize: vertical; }
@@ -107,6 +111,40 @@ textarea { width: 100%; min-height: 90px; resize: vertical; }
 .modal { position: fixed; inset: 0; display: grid; place-items: center; padding: 20px; background: #0d1b2a66; }
 .modal-card { position: relative; width: min(430px, 100%); padding: 30px; border-radius: 12px; background: white; }
 .modal-close { position: absolute; top: 12px; right: 15px; border: 0; color: var(--muted); background: transparent; cursor: pointer; font-size: 24px; }
+.action-dialog { width: min(460px, calc(100% - 32px)); padding: 0; border: 0; border-radius: 12px; color: var(--ink); background: transparent; }
+.action-dialog::backdrop { background: #0d1b2a80; }
+.action-dialog-card { padding: 28px; border: 1px solid var(--line); border-radius: 12px; background: white; box-shadow: 0 18px 50px #17324726; }
+.action-dialog-card h2 { padding-right: 20px; color: var(--navy); font-size: 22px; }
+.action-dialog-card p { margin: 12px 0 20px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.action-dialog-card .card-actions { justify-content: flex-end; margin-top: 20px; }
+.action-dialog-card textarea { min-height: 100px; }
+.toast-container { position: fixed; z-index: 30; top: 20px; right: 20px; display: grid; gap: 10px; width: min(410px, calc(100% - 40px)); pointer-events: none; }
+.toast { position: relative; display: grid; grid-template-columns: 34px minmax(0, 1fr) 28px; align-items: start; gap: 12px; overflow: hidden; padding: 15px 14px; border: 1px solid var(--line); border-radius: 13px; color: var(--ink); background: white; box-shadow: 0 14px 36px #0d1b2a1c; font-size: 13px; line-height: 1.45; animation: toast-enter .22s ease-out both; pointer-events: auto; }
+.toast-icon { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; color: #147c6f; background: #eaf8f6; font-size: 16px; font-weight: 800; }
+.toast-content { min-width: 0; display: grid; gap: 3px; padding-top: 1px; }
+.toast-content strong { color: var(--navy); font-size: 12px; }
+.toast-content > span { color: #52616c; overflow-wrap: anywhere; }
+.toast-close { width: 26px; height: 26px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; color: #8a969e; background: transparent; cursor: pointer; font-size: 20px; line-height: 1; }
+.toast-close:hover { color: var(--navy); background: #f1f5f6; }
+.toast-progress { position: absolute; right: 0; bottom: 0; left: 0; height: 3px; background: #18a999; transform-origin: left; animation: toast-progress 6s linear both; }
+.toast.error { border-color: #f0d0cc; }
+.toast.error .toast-icon { color: #a33e36; background: #fff0ef; }
+.toast.error .toast-progress { background: #c55046; }
+.toast.warning { border-color: #f4dfc8; }
+.toast.warning .toast-icon { color: #9a5526; background: #fff5e9; }
+.toast.warning .toast-progress { background: #e19043; }
+.toast.info .toast-icon { color: #2f648a; background: #edf6fc; }
+.toast.info .toast-progress { background: #5998bf; }
+.toast-leaving { animation: toast-exit .18s ease-in both; }
+@keyframes toast-enter { from { opacity: 0; transform: translateY(-8px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes toast-exit { to { opacity: 0; transform: translateX(12px); } }
+@keyframes toast-progress { to { transform: scaleX(0); } }
+.refresh-button { display: inline-flex; align-items: center; gap: 8px; }
+.refresh-icon { color: var(--teal-dark); font-size: 18px; line-height: 1; }
+.refresh-button.is-refreshing .refresh-icon { animation: refresh-spin .8s linear infinite; }
+@keyframes refresh-spin { to { transform: rotate(360deg); } }
+.role-badge { display: inline-flex; align-items: center; margin-left: 5px; padding: 3px 8px; border: 1px solid #dce8ed; border-radius: 999px; color: #536978; background: #f4f8fa; font-size: 10px; font-weight: 700; vertical-align: middle; }
+.request-status.pending { color: #93631c; }
 .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 17px; margin-top: 52px; }
 .chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 17px; margin-top: 22px; }
 .chart-card { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: white; }
@@ -142,7 +180,11 @@ footer { width: min(1120px, calc(100% - 48px)); margin: auto; padding: 20px 0 25
   .auth-card { padding: 27px 22px 23px; }
   .dashboard-head { align-items: flex-start; flex-direction: column; }
   .dashboard-actions { width: 100%; }
+  .dashboard-actions > button { flex: 1; }
   .data-card, .panel-heading { align-items: stretch; flex-direction: column; }
   .table-tools { align-items: stretch; flex-direction: column; }
   footer { flex-direction: column; gap: 7px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast, .toast-leaving, .toast-progress, .refresh-button.is-refreshing .refresh-icon { animation-duration: .01ms; }
 }

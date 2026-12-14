@@ -60,7 +60,8 @@ class AccessRequest(Base):
     data_id: Mapped[int] = mapped_column(ForeignKey("data_sets.id"), nullable=False, index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
-    access_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    access_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    requested_duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[RequestStatus] = mapped_column(
         Enum(RequestStatus, name="request_status"),
         default=RequestStatus.PENDING,

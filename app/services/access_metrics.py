@@ -2,7 +2,13 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
-from app.models.data import AccessRequest
+from app.models.data import AccessRequest, RequestStatus
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 def calculate_access_metrics(
@@ -11,7 +17,7 @@ def calculate_access_metrics(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     request_rows = list(requests)
-    current_time = now or datetime.now(timezone.utc)
+    current_time = _as_utc(now or datetime.now(timezone.utc))
     cutoff_date = (current_time - timedelta(days=days - 1)).date()
     decision_by_day: dict[str, list[float]] = defaultdict(list)
     first_access_by_day: dict[str, list[float]] = defaultdict(list)
@@ -19,26 +25,32 @@ def calculate_access_metrics(
     first_access_seconds: list[float] = []
 
     for request in request_rows:
-        created_at = request.created_at
-        if created_at.tzinfo is None:
-            created_at = created_at.replace(tzinfo=timezone.utc)
-        day = created_at.date().isoformat()
+        created_at = _as_utc(request.created_at)
         if request.responded_at:
-            responded_at = request.responded_at
-            if responded_at.tzinfo is None:
-                responded_at = responded_at.replace(tzinfo=timezone.utc)
-            duration = max(0.0, (responded_at - created_at).total_seconds())
-            decision_seconds.append(duration)
-            if created_at.date() >= cutoff_date:
-                decision_by_day[day].append(duration)
-        if request.first_accessed_at:
-            first_accessed_at = request.first_accessed_at
-            if first_accessed_at.tzinfo is None:
-                first_accessed_at = first_accessed_at.replace(tzinfo=timezone.utc)
-            duration = max(0.0, (first_accessed_at - created_at).total_seconds())
-            first_access_seconds.append(duration)
-            if created_at.date() >= cutoff_date:
-                first_access_by_day[day].append(duration)
+            responded_at = _as_utc(request.responded_at)
+            decision_day = responded_at.date()
+            if (
+                responded_at >= created_at
+                and cutoff_date <= decision_day <= current_time.date()
+            ):
+                duration = (responded_at - created_at).total_seconds()
+                decision_seconds.append(duration)
+                decision_by_day[decision_day.isoformat()].append(duration)
+        if (
+            request.status == RequestStatus.APPROVED
+            and request.responded_at
+            and request.first_accessed_at
+        ):
+            approved_at = _as_utc(request.responded_at)
+            first_accessed_at = _as_utc(request.first_accessed_at)
+            access_day = first_accessed_at.date()
+            if (
+                first_accessed_at >= approved_at
+                and cutoff_date <= access_day <= current_time.date()
+            ):
+                duration = (first_accessed_at - approved_at).total_seconds()
+                first_access_seconds.append(duration)
+                first_access_by_day[access_day.isoformat()].append(duration)
 
     series = []
     for offset in range(days):

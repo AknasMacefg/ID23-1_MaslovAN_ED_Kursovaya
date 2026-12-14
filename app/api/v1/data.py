@@ -16,8 +16,20 @@ from app.db.session import get_db
 from app.models.data import AccessRequest, DataSet, RequestStatus
 from app.models.governance import AuditEvent
 from app.models.user import User, UserRole
-from app.schemas.data import AccessRequestCreate, AccessRequestResponse, DataSetResponse
+from app.schemas.data import (
+    AccessRequestCreate,
+    AccessRequestResponse,
+    DataSetListResponse,
+    DataSetResponse,
+)
+from app.services.access_control import can_access_without_request
+from app.services.access_requests import access_expiration_after_approval
 from app.services.audit import log_audit_event
+from app.services.file_uploads import (
+    MAX_UPLOAD_BYTES,
+    UploadTooLargeError,
+    write_upload_with_limit,
+)
 from app.services.inventory import (
     InventoryMetadata,
     metadata_for_bytes,
@@ -64,9 +76,16 @@ async def store_upload(
     safe_name = f"{uuid4().hex}{suffix}"
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     target = UPLOAD_DIR / safe_name
-    with target.open("wb") as saved_file:
-        while chunk := await upload.read(1024 * 1024):
-            saved_file.write(chunk)
+    try:
+        await write_upload_with_limit(upload, target)
+    except UploadTooLargeError as error:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"Размер файла превышает максимально допустимый 1 ГБ "
+                f"({MAX_UPLOAD_BYTES:,} байта)".replace(",", " ")
+            ),
+        ) from error
     metadata = metadata_for_file(target)
     if source_modified_at is not None:
         metadata["modified_at"] = source_modified_at
@@ -85,7 +104,7 @@ async def get_data_set(data_id: int, db: AsyncSession) -> DataSet:
 
 
 async def has_access(data_set: DataSet, user: User, db: AsyncSession) -> bool:
-    if user.role in (UserRole.ADMIN, UserRole.DATA_OWNER) or data_set.owner_id == user.id:
+    if can_access_without_request(data_set, user):
         return True
     request = await db.scalar(
         select(AccessRequest).where(
@@ -131,15 +150,26 @@ async def record_data_access(data_set: DataSet, user: User, db: AsyncSession) ->
         access_request.first_accessed_at = now
 
 
-@router.get("", response_model=list[DataSetResponse])
-async def list_data(db: Db, user: Annotated[User, Depends(get_current_user)]) -> list[DataSetResponse]:
-    data_sets = (await db.scalars(select(DataSet).order_by(DataSet.created_at.desc()))).all()
-    return [
-        DataSetResponse.model_validate(data_set).model_copy(
-            update={"has_access": await has_access(data_set, user, db)}
+@router.get("", response_model=list[DataSetListResponse])
+async def list_data(db: Db, user: Annotated[User, Depends(get_current_user)]) -> list[DataSetListResponse]:
+    rows = (
+        await db.execute(
+            select(DataSet, User.email)
+            .join(User, User.id == DataSet.owner_id)
+            .order_by(DataSet.created_at.desc())
         )
-        for data_set in data_sets
-    ]
+    ).all()
+    responses: list[DataSetListResponse] = []
+    for data_set, owner_email in rows:
+        user_has_access = await has_access(data_set, user, db)
+        responses.append(
+            DataSetListResponse.from_data_set(
+                data_set,
+                user_has_access,
+                owner_display_name=owner_email.partition("@")[0],
+            )
+        )
+    return responses
 
 
 @router.get("/analysis/redundancy")
@@ -433,12 +463,7 @@ async def request_access(
     db: Db,
     user: Annotated[User, Depends(get_current_user)],
 ) -> AccessRequest:
-    await get_data_set(data_id, db)
-    access_until = payload.access_until
-    if access_until.tzinfo is None:
-        access_until = access_until.replace(tzinfo=timezone.utc)
-    if access_until <= datetime.now(timezone.utc):
-        raise HTTPException(status_code=422, detail="Срок доступа должен быть в будущем")
+    data_set = await get_data_set(data_id, db)
     existing = await db.scalar(
         select(AccessRequest).where(
             AccessRequest.data_id == data_id,
@@ -449,12 +474,16 @@ async def request_access(
     if existing is not None:
         raise HTTPException(status_code=409, detail="Заявка на эти данные уже отправлена")
     access_request = AccessRequest(
-        data_id=data_id, user_id=user.id, reason=payload.reason, access_until=access_until
+        data_id=data_id,
+        user_id=user.id,
+        reason=payload.reason,
+        requested_duration_minutes=payload.requested_duration_minutes,
+        access_until=None,
     )
     db.add(access_request)
     await db.commit()
     await db.refresh(access_request)
-    await log_audit_event(db, user, "access_requested", data_id=data_id, data_name=(await get_data_set(data_id, db)).name)
+    await log_audit_event(db, user, "access_requested", data_id=data_id, data_name=data_set.name)
     await db.commit()
     return access_request
 
@@ -492,17 +521,21 @@ async def owner_requests(
     user: Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.DATA_OWNER))],
 ) -> list[AccessRequestResponse]:
     responder = aliased(User)
+    data_owner = aliased(User)
     query = (
         select(
             AccessRequest,
             DataSet.name,
             DataSet.data_type,
             User.email,
+            User.role,
+            data_owner.email,
             responder.email,
         )
         .select_from(AccessRequest)
         .join(DataSet, DataSet.id == AccessRequest.data_id)
         .join(User, User.id == AccessRequest.user_id)
+        .join(data_owner, data_owner.id == DataSet.owner_id)
         .outerjoin(responder, responder.id == AccessRequest.responded_by_id)
     )
     if user.role != UserRole.ADMIN:
@@ -514,10 +547,12 @@ async def owner_requests(
                 "data_name": name,
                 "data_type": data_type,
                 "user_email": email,
+                "user_role": role,
+                "data_owner_email": owner_email,
                 "responded_by_email": responder_email,
             }
         )
-        for request, name, data_type, email, responder_email in rows
+        for request, name, data_type, email, role, owner_email, responder_email in rows
     ]
 
 
@@ -526,17 +561,29 @@ async def approve_request(
     request_id: int,
     db: Db,
     user: Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.DATA_OWNER))],
-) -> AccessRequest:
+) -> AccessRequestResponse:
     access_request = await db.get(AccessRequest, request_id)
     if access_request is None:
         raise HTTPException(status_code=404, detail="Заявка не найдена")
     data_set = await get_data_set(access_request.data_id, db)
     if user.role != UserRole.ADMIN and data_set.owner_id != user.id:
         raise HTTPException(status_code=403, detail="Заявка относится не к вашим данным")
+    if access_request.status != RequestStatus.PENDING:
+        raise HTTPException(status_code=409, detail="Рассмотреть можно только ожидающую заявку")
+    now = datetime.now(timezone.utc)
+    try:
+        access_request.access_until = access_expiration_after_approval(
+            access_request.requested_duration_minutes,
+            access_request.created_at,
+            access_request.access_until,
+            now,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail="Не удалось определить срок доступа заявки") from error
     access_request.status = RequestStatus.APPROVED
     access_request.rejection_reason = None
     access_request.responded_by_id = user.id
-    access_request.responded_at = datetime.now(timezone.utc)
+    access_request.responded_at = now
     await db.commit()
     await db.refresh(access_request)
     await log_audit_event(db, user, "access_granted", data_id=data_set.id, data_name=data_set.name)
@@ -552,13 +599,15 @@ async def reject_request(
     rejection_reason: str,
     db: Db,
     user: Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.DATA_OWNER))],
-) -> AccessRequest:
+) -> AccessRequestResponse:
     access_request = await db.get(AccessRequest, request_id)
     if access_request is None:
         raise HTTPException(status_code=404, detail="Заявка не найдена")
     data_set = await get_data_set(access_request.data_id, db)
     if user.role != UserRole.ADMIN and data_set.owner_id != user.id:
         raise HTTPException(status_code=403, detail="Заявка относится не к вашим данным")
+    if access_request.status != RequestStatus.PENDING:
+        raise HTTPException(status_code=409, detail="Отклонить можно только ожидающую заявку")
     access_request.status = RequestStatus.REJECTED
     access_request.rejection_reason = rejection_reason
     access_request.responded_by_id = user.id
