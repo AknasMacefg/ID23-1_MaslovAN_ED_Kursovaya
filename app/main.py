@@ -132,6 +132,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             text("ALTER TABLE access_requests ADD COLUMN IF NOT EXISTS first_accessed_at TIMESTAMPTZ")
         )
         await connection.execute(
+            text(
+                "ALTER TABLE access_requests ADD COLUMN IF NOT EXISTS "
+                "responded_by_id INTEGER REFERENCES users(id)"
+            )
+        )
+        await connection.execute(
             text("ALTER TABLE backups ADD COLUMN IF NOT EXISTS parent_backup_id INTEGER REFERENCES backups(id)")
         )
         await connection.execute(text("ALTER TABLE backups ALTER COLUMN size_bytes TYPE BIGINT"))

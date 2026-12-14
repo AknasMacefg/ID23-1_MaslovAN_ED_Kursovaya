@@ -47,9 +47,11 @@ class AccessRequestResponse(BaseModel):
     access_until: datetime
     status: RequestStatus
     rejection_reason: str | None
+    responded_by_id: int | None = None
     created_at: datetime
     responded_at: datetime | None = None
     first_accessed_at: datetime | None = None
+    responded_by_email: str | None = None
     data_name: str | None = None
     data_type: DataType | None = None
     user_email: str | None = None

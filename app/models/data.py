@@ -67,6 +67,9 @@ class AccessRequest(Base):
         nullable=False,
     )
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    responded_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True, index=True
+    )
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     first_accessed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

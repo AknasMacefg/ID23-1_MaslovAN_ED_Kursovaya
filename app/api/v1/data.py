@@ -7,6 +7,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, PlainTextResponse
 from sqlalchemy import delete, select, update
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_user, require_roles
@@ -463,19 +464,25 @@ async def my_requests(
     db: Db,
     user: Annotated[User, Depends(get_current_user)],
 ) -> list[AccessRequestResponse]:
+    responder = aliased(User)
     rows = (
         await db.execute(
-            select(AccessRequest, DataSet.name, DataSet.data_type)
+            select(AccessRequest, DataSet.name, DataSet.data_type, responder.email)
             .join(DataSet, DataSet.id == AccessRequest.data_id)
+            .outerjoin(responder, responder.id == AccessRequest.responded_by_id)
             .where(AccessRequest.user_id == user.id)
             .order_by(AccessRequest.created_at.desc())
         )
     ).all()
     return [
         AccessRequestResponse.model_validate(request).model_copy(
-            update={"data_name": name, "data_type": data_type}
+            update={
+                "data_name": name,
+                "data_type": data_type,
+                "responded_by_email": responder_email,
+            }
         )
-        for request, name, data_type in rows
+        for request, name, data_type, responder_email in rows
     ]
 
 
@@ -484,20 +491,33 @@ async def owner_requests(
     db: Db,
     user: Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.DATA_OWNER))],
 ) -> list[AccessRequestResponse]:
+    responder = aliased(User)
     query = (
-        select(AccessRequest, DataSet.name, DataSet.data_type, User.email)
+        select(
+            AccessRequest,
+            DataSet.name,
+            DataSet.data_type,
+            User.email,
+            responder.email,
+        )
         .select_from(AccessRequest)
         .join(DataSet, DataSet.id == AccessRequest.data_id)
         .join(User, User.id == AccessRequest.user_id)
+        .outerjoin(responder, responder.id == AccessRequest.responded_by_id)
     )
     if user.role != UserRole.ADMIN:
         query = query.where(DataSet.owner_id == user.id)
     rows = (await db.execute(query.order_by(AccessRequest.created_at.desc()))).all()
     return [
         AccessRequestResponse.model_validate(request).model_copy(
-            update={"data_name": name, "data_type": data_type, "user_email": email}
+            update={
+                "data_name": name,
+                "data_type": data_type,
+                "user_email": email,
+                "responded_by_email": responder_email,
+            }
         )
-        for request, name, data_type, email in rows
+        for request, name, data_type, email, responder_email in rows
     ]
 
 
@@ -515,12 +535,15 @@ async def approve_request(
         raise HTTPException(status_code=403, detail="Заявка относится не к вашим данным")
     access_request.status = RequestStatus.APPROVED
     access_request.rejection_reason = None
+    access_request.responded_by_id = user.id
     access_request.responded_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(access_request)
     await log_audit_event(db, user, "access_granted", data_id=data_set.id, data_name=data_set.name)
     await db.commit()
-    return access_request
+    return AccessRequestResponse.model_validate(access_request).model_copy(
+        update={"responded_by_email": user.email}
+    )
 
 
 @router.post("/requests/{request_id}/reject", response_model=AccessRequestResponse)
@@ -538,9 +561,12 @@ async def reject_request(
         raise HTTPException(status_code=403, detail="Заявка относится не к вашим данным")
     access_request.status = RequestStatus.REJECTED
     access_request.rejection_reason = rejection_reason
+    access_request.responded_by_id = user.id
     access_request.responded_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(access_request)
     await log_audit_event(db, user, "access_rejected", data_id=data_set.id, data_name=data_set.name, details=rejection_reason)
     await db.commit()
-    return access_request
+    return AccessRequestResponse.model_validate(access_request).model_copy(
+        update={"responded_by_email": user.email}
+    )
