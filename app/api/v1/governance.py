@@ -10,6 +10,10 @@ import zipfile
 import json
 import tempfile
 import shutil
+from app.api.v1.data import (
+    UPLOAD_DIR,
+    resolve_stored_file_path,
+)
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -272,7 +276,7 @@ async def confirmed_delete(
     if data_set is None:
         raise HTTPException(status_code=404, detail="Набор данных не найден")
     data_name = data_set.name
-    file_path = UPLOAD_DIR.parent / data_set.file_path if data_set.file_path else None
+    file_path = resolve_stored_file_path(data_set.file_path)
     await db.execute(delete(AccessRequest).where(AccessRequest.data_id == data_id))
     await db.execute(
         update(AuditEvent).where(AuditEvent.data_id == data_id).values(data_id=None)

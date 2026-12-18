@@ -4,6 +4,7 @@ import shutil
 from typing import Annotated, TypeAlias
 from uuid import uuid4
 
+from app import db
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, PlainTextResponse
 from sqlalchemy import delete, select, update
@@ -28,6 +29,9 @@ from app.services.audit import log_audit_event
 from app.services.file_uploads import (
     MAX_UPLOAD_BYTES,
     UploadTooLargeError,
+    InvalidUploadContentError,
+    validate_upload_content,
+    resolve_upload_path,
     write_upload_with_limit,
 )
 from app.services.inventory import (
@@ -47,6 +51,17 @@ TYPE_EXTENSIONS = {
     "excel": {".xls", ".xlsx"},
     "word": {".doc", ".docx"},
     "text": {".txt"},
+
+    # Для типа "other" разрешаем только поддерживаемые форматы.
+    "other": {
+        ".csv",
+        ".json",
+        ".xls",
+        ".xlsx",
+        ".doc",
+        ".docx",
+        ".txt",
+    },
 }
 EXTENSION_TYPES = {
     ".csv": "csv",
@@ -64,37 +79,119 @@ async def store_upload(
     data_type: str,
     source_modified_at: datetime | None = None,
 ) -> tuple[str, str, InventoryMetadata]:
+
     if not upload.filename:
-        raise HTTPException(status_code=422, detail="Файл не выбран")
-    suffix = Path(upload.filename).suffix.lower()
-    allowed_extensions = TYPE_EXTENSIONS.get(data_type)
-    if allowed_extensions and suffix not in allowed_extensions:
         raise HTTPException(
             status_code=422,
-            detail=f"Для типа {data_type} допустимы файлы: {', '.join(sorted(allowed_extensions))}",
+            detail="Файл не выбран",
         )
-    safe_name = f"{uuid4().hex}{suffix}"
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    target = UPLOAD_DIR / safe_name
-    try:
-        await write_upload_with_limit(upload, target)
-    except UploadTooLargeError as error:
+
+    # Удаляем части пути, переданные клиентом.
+    normalized_name = upload.filename.replace("\\", "/")
+    display_name = normalized_name.rsplit("/", 1)[-1]
+
+    # Убираем управляющие символы.
+    display_name = "".join(
+        char for char in display_name
+        if char.isprintable()
+    ).strip()
+
+    if not display_name or display_name in {".", ".."}:
         raise HTTPException(
-            status_code=413,
-            detail=(
-                f"Размер файла превышает максимально допустимый 1 ГБ "
-                f"({MAX_UPLOAD_BYTES:,} байта)".replace(",", " ")
-            ),
-        ) from error
-    metadata = metadata_for_file(target)
-    if source_modified_at is not None:
-        metadata["modified_at"] = source_modified_at
-    return (
-        upload.filename[:255],
-        str(target.relative_to(UPLOAD_DIR.parent)),
-        metadata,
+            status_code=422,
+            detail="Некорректное имя файла",
+        )
+
+    suffix = Path(display_name).suffix.lower()
+
+    allowed_extensions = TYPE_EXTENSIONS.get(data_type)
+
+    if not allowed_extensions or suffix not in allowed_extensions:
+        raise HTTPException(
+            status_code=422,
+            detail="Недопустимое расширение файла",
+        )
+
+    # Имя файла генерирует сервер.
+    safe_name = f"{uuid4().hex}{suffix}"
+
+    UPLOAD_DIR.mkdir(
+        parents=True,
+        exist_ok=True,
     )
 
+    target = UPLOAD_DIR / safe_name
+
+    completed = False
+
+    try:
+
+        # Проверяем размер.
+        await write_upload_with_limit(
+            upload,
+            target,
+        )
+
+        # Проверяем фактическое содержимое.
+        validate_upload_content(
+            target,
+            suffix,
+        )
+
+        # Считаем контрольную сумму и размер.
+        metadata = metadata_for_file(target)
+
+        if source_modified_at is not None:
+            metadata["modified_at"] = source_modified_at
+
+        completed = True
+
+        return (
+            display_name[:255],
+            str(target.relative_to(UPLOAD_DIR.parent)),
+            metadata,
+        )
+
+    except UploadTooLargeError as error:
+
+        raise HTTPException(
+            status_code=413,
+            detail="Размер файла превышает 1 ГБ",
+        ) from error
+
+    except InvalidUploadContentError as error:
+
+        raise HTTPException(
+            status_code=422,
+            detail=str(error),
+        ) from error
+
+    finally:
+
+        # Удаляем временный файл при любой ошибке.
+        if not completed and target.exists():
+            target.unlink()
+
+
+def resolve_stored_file_path(
+    file_path: str | None,
+) -> Path | None:
+
+    if not file_path:
+        return None
+
+    try:
+        return resolve_upload_path(
+            file_path,
+            UPLOAD_DIR,
+        )
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=500,
+            detail="Некорректный путь к файлу в хранилище",
+        ) from error
 
 async def get_data_set(data_id: int, db: AsyncSession) -> DataSet:
     data_set = await db.get(DataSet, data_id)
@@ -151,7 +248,11 @@ async def record_data_access(data_set: DataSet, user: User, db: AsyncSession) ->
 
 
 @router.get("", response_model=list[DataSetListResponse])
-async def list_data(db: Db, user: Annotated[User, Depends(get_current_user)]) -> list[DataSetListResponse]:
+async def list_data(
+    db: Db,
+    user: Annotated[User, Depends(get_current_user)]
+) -> list[DataSetListResponse]:
+
     rows = (
         await db.execute(
             select(DataSet, User.email)
@@ -159,23 +260,53 @@ async def list_data(db: Db, user: Annotated[User, Depends(get_current_user)]) ->
             .order_by(DataSet.created_at.desc())
         )
     ).all()
+
     responses: list[DataSetListResponse] = []
+
+    # Роли, которым необходимы технические метаданные
+    # всех наборов для выполнения служебных задач.
+    metadata_roles = {
+        UserRole.ADMIN,
+        UserRole.DATA_STEWARD,
+        UserRole.STORAGE_ADMIN,
+    }
+
     for data_set, owner_email in rows:
+
+        # Проверяем право доступа к содержимому.
         user_has_access = await has_access(data_set, user, db)
+
+        # Проверяем, является ли пользователь владельцем.
+        is_owner = data_set.owner_id == user.id
+
+        # Проверяем право просмотра метаданных.
+        can_see_metadata = (
+            is_owner
+            or user_has_access
+            or user.role in metadata_roles
+        )
+
         responses.append(
             DataSetListResponse.from_data_set(
-                data_set,
-                user_has_access,
-                owner_display_name=owner_email.partition("@")[0],
+                data_set=data_set,
+                has_access=user_has_access,
+                can_see_metadata=can_see_metadata,
+                is_owner=is_owner,
+                owner_display_name=(
+                    owner_email.partition("@")[0]
+                    if can_see_metadata
+                    else None
+                ),
             )
         )
+
     return responses
 
 
 @router.get("/analysis/redundancy")
 async def analyze_redundancy(
     db: Db,
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.DATA_STEWARD))],
     inactive_days: int = 90,
 ) -> dict[str, object]:
     if not 1 <= inactive_days <= 36500:
@@ -368,7 +499,7 @@ async def download_data(
     data_set = await get_data_set(data_id, db)
     if not await has_access(data_set, user, db):
         raise HTTPException(status_code=403, detail="Сначала получите доступ к данным")
-    file_path = Path(__file__).resolve().parents[2] / data_set.file_path if data_set.file_path else None
+    file_path = resolve_stored_file_path(data_set.file_path)
     if file_path and not file_path.is_file():
         raise HTTPException(status_code=404, detail="Файл набора данных отсутствует в хранилище")
     await log_audit_event(db, user, "data_downloaded", data_id=data_set.id, data_name=data_set.name)
@@ -407,11 +538,26 @@ async def update_data(
     data_set.data_type = data_type
     data_set.description = description
     data_set.content = content
-    old_file_path = data_set.file_path
+    old_file_path_value = data_set.file_path
+
+    old_file_path = resolve_stored_file_path(
+        old_file_path_value
+    )
+
+    new_file_path_value = None
     if file is not None:
         data_set.file_name, data_set.file_path, metadata = await store_upload(
-            file, data_type, source_modified_at
+            file,
+            data_type,
+            source_modified_at,
         )
+
+        new_file_path_value = data_set.file_path
+
+        data_set.size_bytes = metadata["size_bytes"]
+        data_set.checksum_sha256 = metadata["checksum_sha256"]
+        data_set.source_created_at = metadata["source_created_at"]
+        data_set.modified_at = metadata["modified_at"]
         data_set.size_bytes = metadata["size_bytes"]
         data_set.checksum_sha256 = metadata["checksum_sha256"]
         data_set.source_created_at = metadata["source_created_at"]
@@ -422,14 +568,34 @@ async def update_data(
         data_set.checksum_sha256 = metadata["checksum_sha256"]
         data_set.source_created_at = metadata["source_created_at"]
         data_set.modified_at = metadata["modified_at"]
-    await db.commit()
+    try:
+        await db.commit()
+
+    except Exception:
+
+        await db.rollback()
+
+    # Если сохранение в БД не удалось,
+    # удаляем новый файл, но оставляем старый.
+        if new_file_path_value:
+
+            new_path = resolve_stored_file_path(
+                new_file_path_value
+        )
+
+        if new_path:
+            new_path.unlink(missing_ok=True)
+
+        raise
     await db.refresh(data_set)
     await log_audit_event(db, user, "data_updated", data_id=data_set.id, data_name=data_set.name)
     await db.commit()
-    if file is not None and old_file_path and old_file_path != data_set.file_path:
-        old_path = Path(__file__).resolve().parents[2] / old_file_path
-        if old_path.is_file():
-            old_path.unlink()
+    if (
+        file is not None
+        and old_file_path is not None
+        and old_file_path_value != data_set.file_path
+    ):
+        old_file_path.unlink(missing_ok=True)
     return data_set
 
 
@@ -442,7 +608,7 @@ async def delete_data(
     data_set = await get_data_set(data_id, db)
     if user.role != UserRole.ADMIN and data_set.owner_id != user.id:
         raise HTTPException(status_code=403, detail="Удалять можно только свои данные")
-    file_path = Path(__file__).resolve().parents[2] / data_set.file_path if data_set.file_path else None
+    file_path = resolve_stored_file_path(data_set.file_path)
     await db.execute(delete(AccessRequest).where(AccessRequest.data_id == data_id))
     await db.execute(
         update(AuditEvent).where(AuditEvent.data_id == data_id).values(data_id=None)

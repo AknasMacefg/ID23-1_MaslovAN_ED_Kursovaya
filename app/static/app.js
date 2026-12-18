@@ -231,7 +231,7 @@ function renderData(data) {
         ? `<button class="secondary-button view-data" data-id="${item.id}">Открыть</button><button class="secondary-button download-data" data-id="${item.id}" data-file-name="${escapeHtml(item.file_name || "")}">Скачать</button>`
         : myRequestRows.some((requestItem) => requestItem.data_id === item.id && requestItem.status === "pending")
           ? `<span class="request-status pending">Заявка отправлена</span>`
-          : `<button class="secondary-button request-access" data-id="${item.id}">Запросить доступ</button>`}${(currentUser.role === "admin" || item.owner_id === currentUser.id) ? `<button class="secondary-button edit-data" data-id="${item.id}">Изменить</button><button class="secondary-button delete-data" data-id="${item.id}">Удалить</button>` : ""}</div></td>
+          : `<button class="secondary-button request-access" data-id="${item.id}">Запросить доступ</button>`}${(currentUser.role === "admin" || item.is_owner) ? `<button class="secondary-button edit-data" data-id="${item.id}">Изменить</button><button class="secondary-button delete-data" data-id="${item.id}">Удалить</button>` : ""}</div></td>
     </tr>`).join("") : '<tr><td colspan="10" class="panel-note">Данных пока нет.</td></tr>';
   list.querySelectorAll(".request-access").forEach((button) => button.addEventListener("click", () => openRequestForm(button.dataset.id)));
   list.querySelectorAll(".view-data").forEach((button) => button.addEventListener("click", () => viewData(button.dataset.id)));
@@ -619,7 +619,7 @@ function auditActionName(action) {
 async function renderAudit() {
   const events = await request("/api/v1/audit", { headers: authHeaders() });
   document.querySelector("#audit-list").innerHTML = events.length ? events.map((event) =>
-    `<article class="data-card" data-action="${event.action}"><div><h3>${escapeHtml(auditActionName(event.action))}</h3><p>${escapeHtml(event.actor_email)} · ${escapeHtml(event.data_name || "Системное действие")}<br>${escapeHtml(event.details)}</p></div><time>${new Date(event.created_at).toLocaleString("ru-RU")}</time></article>`
+    `<article class="data-card" data-action="${escapeHtml(event.action)}"><div><h3>${escapeHtml(auditActionName(event.action))}</h3><p>${escapeHtml(event.actor_email)} · ${escapeHtml(event.data_name || "Системное действие")}<br>${escapeHtml(event.details)}</p></div><time>${new Date(event.created_at).toLocaleString("ru-RU")}</time></article>`
   ).join("") : '<p class="panel-note">Событий пока нет.</p>';
   const ecology = await request("/api/v1/audit/ecology", { headers: authHeaders() });
   document.querySelector("#ecology-storage").textContent = formatBytes(ecology.data_bytes);
@@ -632,37 +632,129 @@ async function renderAudit() {
 }
 
 async function renderSteward() {
-  const data = await request("/api/v1/data", { headers: authHeaders() });
-  document.querySelector("#steward-list").innerHTML = data.length ? data.map((item) =>
-    `<article class="data-card" data-classification="${item.classification || "internal"}"><div><h3>${escapeHtml(item.name)}</h3><p>${classificationName(item.classification)} · Хранение: ${item.retention_days || "не задано"} дн. · Архив: ${item.archive_after_days || "не задано"} дн.</p></div><div class="card-actions"><button class="secondary-button retention-button" data-id="${item.id}">Правила хранения</button><button class="secondary-button quality-button" data-id="${item.id}">Проверка качества</button><button class="secondary-button archive-button" data-id="${item.id}">В архив</button></div></article>`
-  ).join("") : '<p class="panel-note">Наборов данных нет.</p>';
-  document.querySelectorAll(".retention-button").forEach((button) => button.addEventListener("click", () => openRetention(button.dataset.id, data)));
-  document.querySelectorAll(".quality-button").forEach((button) => button.addEventListener("click", async () => {
-    const result = await showActionDialog({
-      title: "Результат проверки качества",
-      message: "Добавьте краткое описание результата проверки.",
-      inputLabel: "Результат проверки",
-      confirmText: "Сохранить",
-    });
-    if (!result) return;
-    const duplicate = Boolean(await showActionDialog({
-      title: "Подтверждение дубликата",
-      message: "Отметить набор данных как подтверждённый дубликат?",
-      confirmText: "Подтвердить",
-    }));
-    try {
-      await request(`/api/v1/data/${button.dataset.id}/quality-check`, { method: "POST", headers: authHeaders(), body: JSON.stringify({ duplicate_confirmed: duplicate, result }) });
-      await renderSteward();
-      showToast("Результат проверки сохранён.");
-    } catch (error) { showToast(error.message, "error"); }
-  }));
-  document.querySelectorAll(".archive-button").forEach((button) => button.addEventListener("click", async () => {
-    try {
-      await request(`/api/v1/data/${button.dataset.id}/archive`, { method: "POST", headers: authHeaders() });
-      await renderSteward();
-      showToast("Набор данных архивирован.");
-    } catch (error) { showToast(error.message, "error"); }
-  }));
+  const data = await request("/api/v1/data", {
+    headers: authHeaders()
+  });
+
+  const allowedClassifications = [
+    "public",
+    "internal",
+    "confidential"
+  ];
+
+  document.querySelector("#steward-list").innerHTML =
+    data.length ? data.map((item) => {
+
+      const classification = allowedClassifications.includes(
+        item.classification
+      )
+        ? item.classification
+        : "internal";
+
+      return `
+        <article class="data-card"
+          data-classification="${escapeHtml(classification)}">
+
+          <div>
+            <h3>${escapeHtml(item.name)}</h3>
+
+            <p>
+              ${classificationName(classification)}
+              · Хранение: ${item.retention_days || "не задано"} дн.
+              · Архив: ${item.archive_after_days || "не задано"} дн.
+            </p>
+          </div>
+
+          <div class="card-actions">
+            <button class="secondary-button retention-button"
+              data-id="${item.id}">
+              Правила хранения
+            </button>
+
+            <button class="secondary-button quality-button"
+              data-id="${item.id}">
+              Проверка качества
+            </button>
+
+            <button class="secondary-button archive-button"
+              data-id="${item.id}">
+              В архив
+            </button>
+          </div>
+
+        </article>
+      `;
+    }).join("")
+    : '<p class="panel-note">Наборов данных нет.</p>';
+
+  document.querySelectorAll(".retention-button").forEach(
+    (button) => button.addEventListener(
+      "click",
+      () => openRetention(button.dataset.id, data)
+    )
+  );
+
+  document.querySelectorAll(".quality-button").forEach(
+    (button) => button.addEventListener("click", async () => {
+
+      const result = await showActionDialog({
+        title: "Результат проверки качества",
+        message: "Добавьте краткое описание результата проверки.",
+        inputLabel: "Результат проверки",
+        confirmText: "Сохранить",
+      });
+
+      if (!result) return;
+
+      const duplicate = Boolean(await showActionDialog({
+        title: "Подтверждение дубликата",
+        message: "Отметить набор данных как подтверждённый дубликат?",
+        confirmText: "Подтвердить",
+      }));
+
+      try {
+        await request(
+          `/api/v1/data/${button.dataset.id}/quality-check`,
+          {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({
+              duplicate_confirmed: duplicate,
+              result
+            })
+          }
+        );
+
+        await renderSteward();
+        showToast("Результат проверки сохранён.");
+
+      } catch (error) {
+        showToast(error.message, "error");
+      }
+    })
+  );
+
+  document.querySelectorAll(".archive-button").forEach(
+    (button) => button.addEventListener("click", async () => {
+
+      try {
+        await request(
+          `/api/v1/data/${button.dataset.id}/archive`,
+          {
+            method: "POST",
+            headers: authHeaders()
+          }
+        );
+
+        await renderSteward();
+        showToast("Набор данных архивирован.");
+
+      } catch (error) {
+        showToast(error.message, "error");
+      }
+    })
+  );
+
   await renderRedundancy();
 }
 
@@ -707,7 +799,7 @@ function openRetention(dataId, data) {
 async function renderStorage() {
   const backups = await request("/api/v1/backups", { headers: authHeaders() });
   document.querySelector("#backup-list").innerHTML = backups.length ? backups.map((backup) =>
-    `<article class="data-card"><div><h3>${escapeHtml(backup.file_name)}</h3><p>${backup.backup_type} · ${backup.status} · ${(backup.size_bytes / 1024).toFixed(1)} КБ<br><small>${escapeHtml(backup.checksum)}</small></p></div><div class="card-actions"><button class="secondary-button verify-backup" data-id="${backup.id}">Проверить целостность</button><button class="secondary-button restore-backup" data-id="${backup.id}">Восстановить</button></div></article>`
+    `<article class="data-card"><div><h3>${escapeHtml(backup.file_name)}</h3><p>${escapeHtml(backup.backup_type)} · ${escapeHtml(backup.status)} · ${(backup.size_bytes / 1024).toFixed(1)} КБ<br><small>${escapeHtml(backup.checksum)}</small></p></div><div class="card-actions"><button class="secondary-button verify-backup" data-id="${backup.id}">Проверить целостность</button><button class="secondary-button restore-backup" data-id="${backup.id}">Восстановить</button></div></article>`
   ).join("") : '<p class="panel-note">Резервных копий пока нет.</p>';
   document.querySelectorAll(".verify-backup").forEach((button) => button.addEventListener("click", async () => {
     try { await request(`/api/v1/backups/${button.dataset.id}/verify`, { method: "POST", headers: authHeaders() }); await renderStorage(); showToast("Резервная копия проверена."); } catch (error) { showToast(error.message, "error"); }

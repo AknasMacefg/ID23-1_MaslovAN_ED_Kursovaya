@@ -38,21 +38,27 @@ class DataSetListResponse(BaseModel):
     id: int
     name: str
     data_type: DataType
+
     description: str | None = None
-    owner_id: int
+    owner_id: int | None = None
     owner_display_name: str | None = None
-    created_at: datetime
+
+    created_at: datetime | None = None
     file_name: str | None = None
-    size_bytes: int = 0
+    size_bytes: int | None = None
     checksum_sha256: str | None = None
+
     source_created_at: datetime | None = None
     modified_at: datetime | None = None
     last_accessed_at: datetime | None = None
+
     retention_days: int | None = None
     archive_after_days: int | None = None
-    classification: str = "internal"
-    is_archived: bool = False
+    classification: str | None = None
+    is_archived: bool | None = None
+
     has_access: bool = False
+    is_owner: bool = False
 
     @classmethod
     def from_data_set(
@@ -60,14 +66,46 @@ class DataSetListResponse(BaseModel):
         data_set: DataSet,
         has_access: bool,
         owner_display_name: str | None = None,
+        can_see_metadata: bool = False,
+        is_owner: bool = False,
     ) -> "DataSetListResponse":
-        response = cls.model_validate(data_set)
-        return response.model_copy(
-            update={
-                "description": data_set.description if has_access else None,
-                "has_access": has_access,
-                "owner_display_name": owner_display_name,
-            }
+
+        # Если пользователь не имеет права видеть метаданные,
+        # возвращаем только минимальную информацию каталога.
+        if not can_see_metadata:
+            return cls(
+                id=data_set.id,
+                name=data_set.name,
+                data_type=data_set.data_type,
+                has_access=False,
+                is_owner=False,
+            )
+
+        return cls(
+            id=data_set.id,
+            name=data_set.name,
+            data_type=data_set.data_type,
+
+            description=data_set.description if has_access else None,
+            owner_id=data_set.owner_id,
+            owner_display_name=owner_display_name,
+
+            created_at=data_set.created_at,
+            file_name=data_set.file_name,
+            size_bytes=data_set.size_bytes,
+            checksum_sha256=data_set.checksum_sha256,
+
+            source_created_at=data_set.source_created_at,
+            modified_at=data_set.modified_at,
+            last_accessed_at=data_set.last_accessed_at,
+
+            retention_days=data_set.retention_days,
+            archive_after_days=data_set.archive_after_days,
+            classification=data_set.classification,
+            is_archived=data_set.is_archived,
+
+            has_access=has_access,
+            is_owner=is_owner,
         )
 
 

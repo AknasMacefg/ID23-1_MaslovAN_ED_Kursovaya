@@ -1,12 +1,22 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class RetentionUpdate(BaseModel):
     retention_days: int = Field(ge=1, le=36500)
-    archive_after_days: int = Field(ge=1, le=36500)
-    classification: str = Field(min_length=1, max_length=50)
+
+    archive_after_days: int = Field(
+        ge=1,
+        le=36500
+    )
+
+    classification: Literal[
+        "public",
+        "internal",
+        "confidential"
+    ]
 
 
 class QualityCheck(BaseModel):
