@@ -124,6 +124,7 @@ class AccessRequestResponse(BaseModel):
     access_until: datetime | None
     requested_duration_minutes: int | None = None
     status: RequestStatus
+    display_status: str | None = None
     rejection_reason: str | None
     responded_by_id: int | None = None
     created_at: datetime

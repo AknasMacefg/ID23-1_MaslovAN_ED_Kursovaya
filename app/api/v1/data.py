@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import get_current_user, require_roles
 from app.core.config import get_settings
 from app.db.session import get_db
+from app.models import user
 from app.models.data import AccessRequest, DataSet, RequestStatus
 from app.models.governance import AuditEvent
 from app.models.user import User, UserRole
@@ -221,13 +222,13 @@ async def has_access(data_set: DataSet, user: User, db: AsyncSession) -> bool:
             AccessRequest.access_until <= datetime.now(timezone.utc),
         )
     )
-    if expired is not None:
-        await log_audit_event(
-            db, user, "access_expired", data_id=data_set.id,
-            data_name=data_set.name,
-            details=f"Access expired at {expired.access_until.isoformat()}",
-        )
-        await db.commit()
+    #if expired is not None:
+    #    await log_audit_event(
+    #        db, user, "access_expired", data_id=data_set.id,
+    #        data_name=data_set.name,
+    #        details=f"Access expired at {expired.access_until.isoformat()}",
+    #    )
+    #    await db.commit()
     return False
 
 
@@ -669,16 +670,28 @@ async def my_requests(
             .order_by(AccessRequest.created_at.desc())
         )
     ).all()
+    now = datetime.now(timezone.utc)
+
     return [
         AccessRequestResponse.model_validate(request).model_copy(
             update={
                 "data_name": name,
                 "data_type": data_type,
                 "responded_by_email": responder_email,
+                "display_status": (
+                    "expired"
+                    if (
+                        request.status == RequestStatus.APPROVED
+                        and request.access_until is not None
+                        and request.access_until <= now
+                    )
+                    else request.status.value
+                ),
             }
         )
         for request, name, data_type, responder_email in rows
     ]
+
 
 
 @router.get("/requests/owner", response_model=list[AccessRequestResponse])
@@ -750,10 +763,21 @@ async def approve_request(
     access_request.rejection_reason = None
     access_request.responded_by_id = user.id
     access_request.responded_at = now
+
+    requester = await db.get(User, access_request.user_id)
+    requester_email = requester.email if requester else f"user_id={access_request.user_id}"
+
+    await log_audit_event(
+        db,
+        user,
+        "access_granted",
+        data_id=data_set.id,
+        data_name=data_set.name,
+        details=f"Одобрен доступ пользователю {requester_email}",
+    )
+
     await db.commit()
     await db.refresh(access_request)
-    await log_audit_event(db, user, "access_granted", data_id=data_set.id, data_name=data_set.name)
-    await db.commit()
     return AccessRequestResponse.model_validate(access_request).model_copy(
         update={"responded_by_email": user.email}
     )
@@ -778,10 +802,24 @@ async def reject_request(
     access_request.rejection_reason = rejection_reason
     access_request.responded_by_id = user.id
     access_request.responded_at = datetime.now(timezone.utc)
+
+    requester = await db.get(User, access_request.user_id)
+    requester_email = requester.email if requester else f"user_id={access_request.user_id}"
+
+    await log_audit_event(
+        db,
+        user,
+        "access_rejected",
+        data_id=data_set.id,
+        data_name=data_set.name,
+        details=(
+            f"Отказано пользователю {requester_email}. "
+            f"Причина: {rejection_reason}"
+        ),
+    )
+
     await db.commit()
     await db.refresh(access_request)
-    await log_audit_event(db, user, "access_rejected", data_id=data_set.id, data_name=data_set.name, details=rejection_reason)
-    await db.commit()
     return AccessRequestResponse.model_validate(access_request).model_copy(
         update={"responded_by_email": user.email}
     )

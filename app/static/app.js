@@ -162,6 +162,7 @@ function requestStatusName(status) {
     pending: "На рассмотрении",
     approved: "Одобрена",
     rejected: "Отклонена",
+    expired: "Доступ истёк",
   }[status] || "Неизвестный статус";
 }
 
@@ -204,7 +205,7 @@ async function loadDashboard() {
       : Promise.resolve(null),
   ]);
   document.querySelector("#data-count").textContent = data.filter((item) => item.has_access).length;
-  document.querySelector("#request-count").textContent = requests.length;
+  document.querySelector("#request-count").textContent = requests.filter((item) => item.status === "pending").length;
   dataRows = data;
   myRequestRows = requests;
   renderData(dataRows);
@@ -443,7 +444,7 @@ document.querySelector("#data-file").addEventListener("change", validateDataFile
 
 function renderRequests(requests) {
   document.querySelector("#my-requests").innerHTML = requests.length ? requests.map((item) =>
-    `<article class="data-card" data-status="${item.status}" data-created="${item.created_at}"><div><h3>${escapeHtml(item.data_name || `Данные #${item.data_id}`)}</h3><p><span class="data-type">${escapeHtml(item.data_type || "other")}</span> · ${escapeHtml(item.reason)}<br>Срок: ${item.status === "approved" && item.access_until ? `до ${formatDate(item.access_until)}` : `${item.requested_duration_minutes} мин. после одобрения`} · Подана: ${formatDate(item.created_at)} · Решение: ${formatDate(item.responded_at)}${item.responded_by_email ? ` (${escapeHtml(item.responded_by_email)})` : ""} · Первый доступ: ${formatDate(item.first_accessed_at)}</p></div><span class="request-status ${item.status}">${requestStatusName(item.status)}</span></article>`
+    `<article class="data-card" data-status="${item.status}" data-created="${item.created_at}"><div><h3>${escapeHtml(item.data_name || `Данные #${item.data_id}`)}</h3><p><span class="data-type">${escapeHtml(item.data_type || "other")}</span> · ${escapeHtml(item.reason)}<br>Срок: ${item.status === "approved" && item.access_until ? `до ${formatDate(item.access_until)}` : `${item.requested_duration_minutes} мин. после одобрения`} · Подана: ${formatDate(item.created_at)} · Решение: ${formatDate(item.responded_at)}${item.responded_by_email ? ` (${escapeHtml(item.responded_by_email)})` : ""} · Первый доступ: ${formatDate(item.first_accessed_at)}</p></div><span class="request-status ${item.display_status || item.status}">${requestStatusName(item.display_status || item.status)}</span></article>`
   ).join("") : '<p class="panel-note">Вы ещё не отправляли заявки.</p>';
 }
 
